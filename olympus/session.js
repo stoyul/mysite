@@ -1,4 +1,4 @@
-import { groups, baseCount, maxExtra, baseQuestion, evaluate } from './quiz.js';
+import { groups, baseCount, maxExtra, validBaseAnswer, evaluate } from './quiz.js';
 
 const key = 'olympus.session.v2';
 const consent = 'olympus.analytics.v1';
@@ -14,8 +14,12 @@ export function loadSession() {
   try {
     const s = JSON.parse(readLocal(key));
     if (!Object.hasOwn(groups,s.group) || !Array.isArray(s.base) || !Array.isArray(s.extras) ||
-        s.base.length > baseCount || s.base.some((id,i) => !baseQuestion(s.group,i).options.some(o=>o.id===id))) return null;
-    if (s.extras.length && !evaluate(s.group,s.base,s.extras)) return null;
+        s.base.length > baseCount || s.base.some((answer,i) => !validBaseAnswer(s.group,i,answer))) return null;
+    if (s.extras.length && !evaluate(s.group,s.base,s.extras)) {
+      if (!evaluate(s.group,s.base)) return null;
+      s.extras=[];
+      s.cursor=baseCount;
+    }
     if (!Number.isInteger(s.cursor) || s.cursor<0 || s.cursor>baseCount+maxExtra ||
         s.base.length<Math.min(s.cursor,baseCount) || s.extras.length<Math.max(0,s.cursor-baseCount) ||
         (s.result && (s.result!==true || !evaluate(s.group,s.base,s.extras)))) return null;

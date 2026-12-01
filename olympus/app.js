@@ -1,8 +1,8 @@
 import { initMiniApp, syncMiniAppBack } from './miniapp.js';
 import { productDestination } from './payments.js';
 import { archetypes, byId } from './archetypes.js';
-import { groups, baseCount, maxExtra, contextLabels, baseQuestion, evaluate } from './quiz.js';
-import { products, channelUrl } from './content.js';
+import { groups, baseCount, maxExtra, maxChoices, unsure, answerOrder, contextLabels, baseQuestion, evaluate } from './quiz.js';
+import { products, channelUrl, telegramPostUrl } from './content.js';
 import { loadSession, saveSession, setConsent, hasConsent, attribution, track } from './session.js';
 
 const app = document.querySelector('#app');
@@ -23,8 +23,9 @@ let current = getRoute();
 let category = 'guides';
 let animation = 0;
 let busy = false;
+let selection = [];
 let demo = Object.hasOwn(byId,params.get('id')) ? params.get('id') : null;
-let config = {telegram:false, channelUrl, productLinks:{}, legal:{}};
+let config = {telegram:false, channelUrl, telegramPostUrl, productLinks:{}, legal:{}};
 let guideData = null;
 let guideStatus = '';
 const guideAccess = new URLSearchParams(location.hash.slice(1)).get('access');
@@ -78,7 +79,7 @@ function home() {
       ${btn(session?'Продолжить знакомство':'Открыть свой Олимп','begin')}
       ${session?btn('Начать заново','restart','back'):''}
       <p class="price-note"><small>Бесплатно · 7 вопросов и до 3 уточнений</small></p>
-      <p class="privacy-note">Короткий результат доступен на сайте. Описания всех образов доступны после подписки на канал проекта в Telegram.</p>
+      <p class="privacy-note">Короткий результат доступен на сайте. Разбор всех образов можно найти в канале проекта в Telegram.</p>
       <div class="author"><strong>Юлия Стоянова</strong><small>Магистр психологии, автор книги и создатель проекта «Союзы Олимпа».</small></div>
     </div>
   </section>`;
@@ -99,14 +100,26 @@ function quiz() {
   if (extraIndex>=0 && !scoring?.question) return result();
   const q = scoring?.question ?? baseQuestion(session.group,step);
   const chosen = step===undefined ? session.extras[extraIndex] : session.base[step];
+  selection=answerOrder(chosen).slice();
+  const note=session.notes?.[session.cursor] ?? '';
   const label = step===undefined ? `Уточнение ${extraIndex+1} из ${maxExtra}` : `Вопрос ${step+1} из ${baseCount}`;
   return `<section class="frame narrow question enter">
     <div class="progress-row">${btn('Назад','back','back')}<small>${label}</small></div>
     <div class="track" role="progressbar" aria-label="Основные вопросы" aria-valuemax="${baseCount}" aria-valuenow="${step??baseCount}"><i style="width:${((step??baseCount)/baseCount)*100}%"></i></div>
     <h1 id="question-title">${q.title}</h1>
-    ${scoring?'<p class="muted">В ответах есть несколько близких тем. Можно уточнить или сразу посмотреть результат.</p>':step===baseCount-1?'<p class="muted">Этот ответ покажет текущую потребность отдельно.</p>':step===0?'<p class="muted">Вспомни недавнюю реальную ситуацию и выбери самое важное для тебя.</p>':''}
-    <form id="question"><fieldset class="options" aria-labelledby="question-title">${q.options.map(o=>`<label class="choice"><input type="radio" name="answer" value="${o.id}" ${o.id===chosen?'checked':''} required><span>${o.text}</span></label>`).join('')}</fieldset>
-      <div class="actions"><button class="cta" type="submit" ${chosen?'':'disabled'}>Далее</button>${scoring?btn('Посмотреть результат','skip','back'):''}</div>
+    <p class="muted" id="answer-help">${scoring?'Выбери один вариант или посмотри результат без уточнения.':'Выбери до трех ответов по важности. Начни с самого важного. Повторное нажатие убирает вариант.'}</p>
+    ${step===baseCount-1?'<p class="muted">Этот вопрос покажет, чего тебе сейчас не хватает.</p>':''}
+    <form id="question"><fieldset class="options" aria-labelledby="question-title" aria-describedby="answer-help">${q.options.map(o=>{
+      const priority=selection.indexOf(o.id)+1;
+      return scoring
+        ? `<label class="choice"><input type="radio" name="answer" value="${o.id}" ${priority?'checked':''} required><span>${o.text}</span></label>`
+        : `<button class="choice ranked-choice" type="button" data-choice="${o.id}" aria-pressed="${Boolean(priority)}"${priority && o.id!==unsure ? ` aria-label="Приоритет ${priority}, ${esc(o.text)}"` : ''}><span class="rank-number" aria-hidden="true">${o.id!==unsure && priority ? priority : ''}</span><span>${o.text}</span></button>`;
+    }).join('')}</fieldset>
+      ${scoring?'':'<p class="muted rank-status" data-rank-status role="status"></p>'}
+      <details class="answer-note" ${note?'open':''}><summary>Почему я так выбрала или выбрал? <small>По желанию</small></summary>
+        <textarea name="reason" aria-label="Почему подходит этот ответ" rows="2" maxlength="500" placeholder="Например, вспомни недавнюю ситуацию.">${esc(note)}</textarea>
+      </details>
+      <div class="actions"><button class="cta" type="submit" ${selection.length?'':'disabled'}>Далее</button>${scoring?btn('Посмотреть результат','skip','back'):''}</div>
     </form>
   </section>`;
 }
@@ -121,26 +134,27 @@ function result() {
   const images = ids.map(id=>byId[id]);
   const first = images[0];
   const areas = scoring?.clear ? scoring.rank.find(item=>item.id===first.id).areas.map(area=>contextLabels[area]) : [];
-  const need = scoring?.currentNeed ? byId[scoring.currentNeed].need : null;
+  const needs = scoring?.currentNeeds.map(id=>byId[id].need.toLowerCase()) ?? [];
+  const others = scoring?.clear ? images.slice(1) : images;
   const title = demo || scoring?.clear ? first.name : images.length ? 'Какие образы откликнулись' : 'Пока без одного ведущего образа';
   return `<section class="frame editorial result enter">${art(first?.image ?? './art/hero.webp',first?.name)}<div>
-    <p class="eyebrow">${demo?'Пример результата':'Твой результат'}</p>
+    <p class="eyebrow">${demo?'Пример результата':scoring?.clear?'Вероятный ведущий архетип':'Твой результат'}</p>
     <h1 class="gold-text">${title}</h1>
-    ${demo || scoring?.clear ? `<p class="lead">${demo?'': 'По твоим ответам вероятнее всего откликается этот образ. '}${first.summary}</p>`:
-      images.length ? '<p class="lead">В ответах прозвучали близкие темы. Сравни эти образы со своим опытом.</p>':
-      '<p class="lead">В отношениях, делах и личном времени тебе могут быть важны разные вещи. По этим ответам выделить один образ пока рано.</p>'}
+    ${demo || scoring?.clear ? `<p class="lead">${first.summary}</p>`:
+      images.length ? '<p class="lead">Несколько образов повторились в твоих ответах. Начни с них, когда будешь читать описания.</p>':
+      '<p class="lead">По этим ответам выделить ведущий архетип пока рано. Начни с описаний и посмотри, где узнаешь себя.</p>'}
     ${areas.length ? `<p class="muted">Эта тема повторилась ${areas.join(', ')}.</p>`:''}
-    ${images.length && !demo && !scoring.clear ? `<ul class="result-list">${images.map(a=>`<li><strong>${a.name}</strong> · ${a.need}</li>`).join('')}</ul>`:''}
-    ${need ? `<p class="muted">По твоему последнему ответу сейчас особенно важно: <strong>${need.toLowerCase()}</strong>.</p>`:''}
-    <p class="muted">Тест может ошибаться и служит для самонаблюдения. Прочитай все 17 описаний и сравни их с тем, что замечаешь за собой.</p>
-    <div class="actions">${btn('Забрать описания архетипов','telegram')}${nav('Другие продукты проекта','shop')}</div>
-    <p><small>Бесплатно после подписки в Telegram.</small></p>
+    ${others.length && !demo ? `${scoring.clear?'<h2>Еще откликнулись</h2>':''}<ul class="result-list">${others.map(a=>`<li><strong>${a.name}</strong> · ${a.need}</li>`).join('')}</ul>`:''}
+    ${needs.length ? `<p class="muted">Сейчас тебе особенно важно: <strong>${needs.join(' · ')}</strong>.</p>`:''}
+    <p class="muted">Результат приблизительный. В отношениях, в работе и наедине с собой могут проявляться разные архетипы. Чтобы понять, какой у тебя ведущий, сравни описания и понаблюдай, какие мотивы повторяются в твоей жизни.</p>
+    <div class="actions">${btn('Читать разбор архетипов в Telegram','telegram')}${nav('Другие продукты проекта','shop')}</div>
+    <p><small>Перейди в Telegram за ссылкой на разбор.</small></p>
   </div></section>`;
 }
 function guide() {
   if (!guideData) return `<section class="frame narrow enter"><h1>Архетипы Олимпа</h1>
     <p role="status">${guideStatus || 'Открой описания по ссылке из Telegram после проверки подписки.'}</p>
-    ${btn('Забрать описания архетипов','telegram')}</section>`;
+    ${btn('Читать разбор архетипов в Telegram','telegram')}</section>`;
   return `<section class="frame enter"><h1>Архетипы Олимпа</h1>
     <p class="lead">Прочитай все 17 образов. Вспомни, что повторяется в отношениях, в делах и в свободное время.</p>
     ${Object.entries(groups).map(([group,value])=>`<h2>${value.name}</h2><div class="tiles">${guideData.filter(a=>a.group===group).map(a=>`<details class="tile guide-card" id="guide-${a.id}">
@@ -182,7 +196,7 @@ function shop() {
 }
 function privacy() {
   return `<section class="frame narrow legal enter"><h1>Конфиденциальность</h1>
-    <p>Ответы и прогресс хранятся в этом браузере. Когда бот подключен, по кнопке получения материала сервер получает идентификатор ведущего образа и создает ссылку сроком на семь дней. Отдельные ответы в Telegram и рекламные системы не отправляются.</p>
+    <p>Ответы, заметки и прогресс хранятся в этом браузере. Когда бот подключен, по кнопке получения материала сервер получает идентификатор ведущего образа и создает ссылку сроком на семь дней. Отдельные ответы в Telegram и рекламные системы не отправляются.</p>
     <p>При запуске подключенного бота Telegram передает ему идентификатор чата. Бот проверяет подписку на канал, чтобы выдать материал. Обучающие сообщения включаются по отдельному согласию. Отключить их можно командой /stop.</p>
     <p>Аналитика выключена по умолчанию. Если включить ее, сайт будет записывать этапы прохождения и метки рекламной ссылки. Ответы и названия личных результатов в события не включаются.</p>
     ${staticMode?'<p>В этой версии ответы хранятся в браузере, аналитика отключена.</p>':`<label class="consent"><input id="analytics" type="checkbox" ${hasConsent()?'checked':''}> Разрешаю отправлять события использования и метки источника для статистики проекта.</label>`}
@@ -231,7 +245,8 @@ async function openReport() {
     return;
   }
   if (!config.telegram) {
-    dialog('Канал проекта',`<p>Открытие описаний через бота появится здесь после его подключения. Канал уже можно открыть.</p><a class="cta" href="${esc(config.channelUrl)}">Открыть канал</a>`);
+    const post=config.telegramPostUrl;
+    dialog('Разбор архетипов',`<p>${post?'Открой пост и подпишись на канал, чтобы сохранить разбор и получать новые материалы.':'Подпишись на канал проекта, чтобы увидеть разборы и новые материалы.'}</p><a class="cta" href="${esc(post || config.channelUrl)}">${post?'Открыть пост в Telegram':'Открыть канал в Telegram'}</a>`);
     return;
   }
   dialog('Переход в Telegram','<p role="status">Готовим персональную ссылку…</p>');
@@ -254,7 +269,30 @@ document.addEventListener('error',event=>{
 document.addEventListener('click',async event=>{
   const target = event.target.closest('button,a[data-nav],a[data-archetype]');
   if (!target || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-  const {nav:page,action,archetype,product,category:filter} = target.dataset;
+  const {nav:page,action,archetype,product,category:filter,choice} = target.dataset;
+  if (choice && current==='quiz' && !busy) {
+    const form=target.closest('form');
+    const status=form.querySelector('[data-rank-status]');
+    const index=selection.indexOf(choice);
+    if (index>=0) selection.splice(index,1);
+    else if (choice===unsure) selection=[choice];
+    else if (selection.length<maxChoices) selection=[...selection.filter(id=>id!==unsure),choice];
+    else {
+      status.textContent='Уже выбрано три ответа. Нажми на выбранный ответ, чтобы убрать его.';
+      return;
+    }
+    for (const option of form.querySelectorAll('[data-choice]')) {
+      const id=option.dataset.choice;
+      const priority=selection.indexOf(id)+1;
+      option.setAttribute('aria-pressed',String(Boolean(priority)));
+      option.querySelector('.rank-number').textContent=id!==unsure && priority ? priority : '';
+      option.setAttribute('aria-label',priority && id!==unsure
+        ? `Приоритет ${priority}: ${option.lastElementChild.textContent}` : option.lastElementChild.textContent);
+    }
+    status.textContent=selection.length ? `Выбрано: ${selection.length} из ${maxChoices}.` : '';
+    form.querySelector('[type=submit]').disabled=!selection.length;
+    return;
+  }
   if (page || archetype) {
     event.preventDefault();
     move(archetype?'result':page,{id:archetype});
@@ -329,17 +367,23 @@ document.addEventListener('change',event=>{
 document.addEventListener('submit',event=>{
   if (event.target.id!=='question' || busy) return;
   event.preventDefault();
-  const id=new FormData(event.target).get('answer');
-  if (!id) return;
+  const form=new FormData(event.target);
   const step=stages[session.cursor];
   const extraIndex=session.cursor-stages.length;
+  const answer=typeof step==='number' ? selection.slice() : form.get('answer');
+  if (typeof step==='number' ? !answer.length : !answer) return;
+  session.notes ??= {};
+  const input=form.get('reason');
+  const reason=typeof input==='string' ? input.trim().slice(0,500) : '';
+  if (reason) session.notes[session.cursor]=reason;
+  else delete session.notes[session.cursor];
   if (typeof step==='number') {
-    if (session.base[step]!==id) {
-      session.base.splice(step,1,id);
+    if (JSON.stringify(answerOrder(session.base[step]))!==JSON.stringify(answer)) {
+      session.base.splice(step,1,answer);
       session.extras=[];
     }
   } else {
-    session.extras.splice(extraIndex,session.extras.length-extraIndex,id);
+    session.extras.splice(extraIndex,session.extras.length-extraIndex,answer);
   }
   delete session.result;
   track('question_answered',{number:typeof step==='number'?step+1:baseCount+extraIndex+1});

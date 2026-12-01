@@ -7,10 +7,10 @@ export const groups = {
 };
 
 const prompts = [
-  'По чему ты замечаешь, что тебе хорошо в близких отношениях?',
+  'Как ты понимаешь, что тебе хорошо в отношениях с партнером?',
   'В какой задаче тебе хочется проявить себя?',
   'На что тебе хочется потратить свободное время?',
-  'Что тебя особенно задело бы в близком общении?',
+  'Что тебя особенно расстроило бы в близких отношениях?',
   'Вспомни недавний момент, когда у тебя появилось время для себя. Чего захотелось?',
   'Вспомни удачное дело. Что в результате особенно ценно?',
   'А чего тебе больше всего не хватает именно сейчас?',
@@ -33,29 +33,44 @@ export function baseQuestion(group,index) {
   return {title:prompts[index],options:[...options.slice(shift),...options.slice(0,shift),unsureOption]};
 }
 
+export const maxChoices = 3;
+export const answerOrder = answer => Array.isArray(answer) ? answer : typeof answer==='string' ? [answer] : [];
+
+export function validBaseAnswer(group,index,answer) {
+  const choices = answerOrder(answer);
+  return choices.length>0 && choices.length<=maxChoices && new Set(choices).size===choices.length &&
+    (!choices.includes(unsure) || choices.length===1) &&
+    choices.every(id=>baseQuestion(group,index).options.some(option=>option.id===id));
+}
+
 function ranking(group, base, extra) {
   return pool(group).map(({id})=>{
-    const matched = contexts.filter((_,index)=>base[index]===id);
-    const areas = [...new Set(matched)];
-    const support = extra.filter(answer=>answer===id).length;
-    return {id,areas,mentions:matched.length+support,score:(matched.length+support)/9};
+    const matched = contexts.flatMap((area,index)=>{
+      const priority=answerOrder(base[index]).indexOf(id);
+      return priority<0 ? [] : [{area,points:maxChoices-priority}];
+    });
+    const areas = [...new Set(matched.map(item=>item.area))];
+    const points = matched.reduce((sum,item)=>sum+item.points,0) +
+      extra.filter(answer=>answer===id).length*2;
+    return {id,areas,mentions:matched.length,points,score:points/24};
   }).filter(item=>item.areas.length>0)
-    .sort((a,b)=>b.mentions-a.mentions || b.areas.length-a.areas.length);
+    .sort((a,b)=>b.points-a.points || b.areas.length-a.areas.length);
 }
 
 export function evaluate(group,base,extras=[]) {
   if (!Object.hasOwn(groups,group) || !Array.isArray(base) || !Array.isArray(extras) ||
       base.length!==baseCount || extras.length>maxExtra ||
-      base.some((id,i)=>!baseQuestion(group,i).options.some(option=>option.id===id))) return null;
+      base.some((answer,i)=>!validBaseAnswer(group,i,answer))) return null;
 
   const validated=[];
   for (let index=0; index<=extras.length; index++) {
     const rank = ranking(group,base,validated);
-    const near = rank.filter(item=>rank[0].mentions-item.mentions<=1);
-    const stable = rank.filter(item=>item.areas.length>=2);
-    const clear = stable[0] && (rank.length===1 || stable[0].mentions>=rank.find(item=>item.id!==stable[0].id).mentions+2);
+    const [top,runnerUp] = rank;
+    const recurring = rank.filter(item=>item.mentions>=2);
+    const near = rank.filter(item=>top.points-item.points<3).slice(0,3);
+    const clear = Boolean(top?.areas.length>=2 && (!runnerUp || top.points-runnerUp.points>=3));
     const questionIndex = extraContexts[index];
-    const question = !clear && near.length>=2 && near.length<=3 && questionIndex!==undefined
+    const question = !clear && near.length>=2 && questionIndex!==undefined
       ? {title:[
           'Если у тебя есть время только на одно из этого, что выберешь?',
           'Вспомни конкретный момент с близким человеком. Что в нем важнее для тебя?',
@@ -63,11 +78,10 @@ export function evaluate(group,base,extras=[]) {
         ][index],options:[...near.map(({id})=>({id,text:answerBank[group][id][questionIndex]})),unsureOption]}
       : null;
     if (index===extras.length) {
-      const leaders = clear ? [stable[0].id] : near.length<=3 && near.some(item=>item.mentions>=2)
-        ? near.filter(item=>item.mentions>=2).map(item=>item.id) : [];
+      const currentNeeds=answerOrder(base[baseCount-1]).filter(id=>id!==unsure);
       return {
-        question,leaders,rank,clear:Boolean(clear),
-        currentNeed:base[baseCount-1]===unsure ? null : base[baseCount-1],
+        question,leaders:recurring.slice(0,clear?4:3).map(item=>item.id),rank,clear,
+        currentNeed:currentNeeds[0] ?? null,currentNeeds,
       };
     }
     if (!question?.options.some(option=>option.id===extras[index])) return null;
