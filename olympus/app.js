@@ -1,14 +1,13 @@
 import { initMiniApp, syncMiniAppBack } from './miniapp.js';
 import { productDestination } from './payments.js';
-import { archetypes } from './archetypes.js';
-import { groups, baseQuestion, evaluate } from './quiz.js';
-import { insights, products } from './content.js';
+import { archetypes, byId } from './archetypes.js';
+import { groups, baseCount, maxExtra, contextLabels, baseQuestion, evaluate } from './quiz.js';
+import { products, channelUrl } from './content.js';
 import { loadSession, saveSession, setConsent, hasConsent, attribution, track } from './session.js';
-import { byId, reportParts } from './report.js';
 
 const app = document.querySelector('#app');
-const stages = [0,1,'i2',2,3,'i4',4,5,'i6',6];
-const routes = new Set(['home','profile','quiz','shop','privacy','impressum','gallery','result']);
+const stages = Array.from({length:baseCount},(_,index)=>index);
+const routes = new Set(['home','profile','quiz','shop','privacy','impressum','gallery','result','guide']);
 const standalone = document.documentElement.hasAttribute('data-offline') || location.protocol === 'file:';
 const hostedPreview = document.documentElement.hasAttribute('data-hosted-preview');
 const staticMode = standalone || hostedPreview;
@@ -18,16 +17,18 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<'
 const btn = (label,action,kind='cta') => `<button class="${kind}" type="button" data-action="${action}">${label}</button>`;
 const art = (src,alt='') => `<div class="art${src?'':' missing'}">${src?`<img src="${esc(src)}" alt="${esc(alt)}">`:''}</div>`;
 const nav = (label,view,kind='outline') => `<a class="${kind}" href="?view=${view}" data-nav="${view}">${label}</a>`;
-const price = cents => cents === 0 ? 'Бесплатно' : cents === null ? 'В разработке' : new Intl.NumberFormat('ru',{style:'currency',currency:'EUR'}).format(cents/100);
 const cut = () => evaluate(session.group,session.base,session.extras);
 let session = loadSession();
 let current = getRoute();
-let category = 'free';
+let category = 'guides';
 let animation = 0;
 let busy = false;
 let demo = Object.hasOwn(byId,params.get('id')) ? params.get('id') : null;
-let config = {telegram:false, legal:{}};
-const configured = staticMode ? Promise.resolve() : fetch('/api/config').then(r=>r.json()).then(value=>Object.assign(config,value)).catch(()=>{});
+let config = {telegram:false, channelUrl, productLinks:{}, legal:{}};
+let guideData = null;
+let guideStatus = '';
+const guideAccess = new URLSearchParams(location.hash.slice(1)).get('access');
+const configured = staticMode ? Promise.resolve() : fetch('./api/config').then(r=>r.json()).then(value=>Object.assign(config,value)).catch(()=>{});
 
 function getRoute() {
   const view = routeParams().get('view');
@@ -44,13 +45,17 @@ function move(view,{push=true,focus=true,id=null}={}) {
     const query = routeParams();
     if (view==='home') query.delete('view'); else query.set('view',view);
     if (id) query.set('id',id); else query.delete('id');
-    if (standalone) url.hash=query.toString(); else url.search=query.toString();
+    if (standalone) url.hash=query.toString();
+    else {
+      url.search=query.toString();
+      if (view!=='guide' && new URLSearchParams(url.hash.slice(1)).has('access')) url.hash='';
+    }
     if (url.href!==location.href) history.pushState(null,'',url);
   }
   render(focus);
 }
 function render(focus=true) {
-  const screens = {home,profile,quiz,shop,privacy,impressum,gallery,result};
+  const screens = {home,profile,quiz,shop,privacy,impressum,gallery,result,guide};
   app.innerHTML = screens[current]();
   syncMiniAppBack();
   if (focus) {
@@ -72,8 +77,8 @@ function home() {
       <p class="intro">За нашими желаниями, решениями и поступками стоят разные потребности. Открой свой внутренний Олимп и узнай, какие из них особенно важны для тебя.</p>
       ${btn(session?'Продолжить знакомство':'Открыть свой Олимп','begin')}
       ${session?btn('Начать заново','restart','back'):''}
-      <p class="price-note"><small>Бесплатно · 7 вопросов · 2–3 минуты</small></p>
-      <p class="privacy-note">Короткий результат доступен на сайте. ${hostedPreview?'Полное описание можно посмотреть в деморежиме.':'В Telegram полное описание открывается после подписки на канал проекта.'}</p>
+      <p class="price-note"><small>Бесплатно · 7 вопросов и до 3 уточнений</small></p>
+      <p class="privacy-note">Короткий результат доступен на сайте. Описания всех образов доступны после подписки на канал проекта в Telegram.</p>
       <div class="author"><strong>Юлия Стоянова</strong><small>Магистр психологии, автор книги и создатель проекта «Союзы Олимпа».</small></div>
     </div>
   </section>`;
@@ -81,7 +86,7 @@ function home() {
 function profile() {
   return `<section class="frame center enter">
     <h1>Чей внутренний Олимп ты хочешь исследовать?</h1>
-    <p class="lead">Выбери набор мифологических образов, который тебе ближе. Потребности и качества из обоих наборов знакомы любому человеку.</p>
+    <p class="lead">Выбери, с каких образов начать. После теста сможешь прочитать оба набора.</p>
     <div class="profiles">${Object.entries(groups).map(([id,group])=>`<button class="profile" data-action="profile-${id}"><img src="${group.image}" alt=""><span>${group.name}</span></button>`).join('')}</div>
     <div class="actions">${nav('На главную','home','back')}</div>
   </section>`;
@@ -89,57 +94,91 @@ function profile() {
 function quiz() {
   if (!session) return profile();
   const step = stages[session.cursor];
-  if (typeof step==='string') return insight(Number(step.slice(1)));
   const extraIndex = session.cursor-stages.length;
   const scoring = extraIndex >= 0 ? evaluate(session.group,session.base,session.extras.slice(0,extraIndex)) : null;
-  if (scoring && !scoring.question) return result();
+  if (extraIndex>=0 && !scoring?.question) return result();
   const q = scoring?.question ?? baseQuestion(session.group,step);
   const chosen = step===undefined ? session.extras[extraIndex] : session.base[step];
-  const label = step===undefined ? `Уточнение ${extraIndex+1} из 3` : `Вопрос ${step+1} из 7`;
+  const label = step===undefined ? `Уточнение ${extraIndex+1} из ${maxExtra}` : `Вопрос ${step+1} из ${baseCount}`;
   return `<section class="frame narrow question enter">
     <div class="progress-row">${btn('Назад','back','back')}<small>${label}</small></div>
-    <div class="track" role="progressbar" aria-label="Основные вопросы" aria-valuemax="7" aria-valuenow="${step??7}"><i style="width:${((step??7)/7)*100}%"></i></div>
+    <div class="track" role="progressbar" aria-label="Основные вопросы" aria-valuemax="${baseCount}" aria-valuenow="${step??baseCount}"><i style="width:${((step??baseCount)/baseCount)*100}%"></i></div>
     <h1 id="question-title">${q.title}</h1>
-    ${scoring?'<p class="muted">В ответах проявилось несколько близких образов. Можно ответить еще или посмотреть, что получилось.</p>':''}
+    ${scoring?'<p class="muted">В ответах есть несколько близких тем. Можно уточнить или сразу посмотреть результат.</p>':step===baseCount-1?'<p class="muted">Этот ответ покажет текущую потребность отдельно.</p>':step===0?'<p class="muted">Вспомни недавнюю реальную ситуацию и выбери самое важное для тебя.</p>':''}
     <form id="question"><fieldset class="options" aria-labelledby="question-title">${q.options.map(o=>`<label class="choice"><input type="radio" name="answer" value="${o.id}" ${o.id===chosen?'checked':''} required><span>${o.text}</span></label>`).join('')}</fieldset>
-      <div class="actions"><button class="cta" type="submit" ${chosen?'':'disabled'}>Продолжить</button>${scoring?btn('Посмотреть результат','skip','back'):''}</div>
+      <div class="actions"><button class="cta" type="submit" ${chosen?'':'disabled'}>Далее</button>${scoring?btn('Посмотреть результат','skip','back'):''}</div>
     </form>
   </section>`;
 }
-function insight(number) {
-  const item = insights[number];
-  return `<section class="frame editorial enter">${art(item.image)}<div>
-    <p class="eyebrow">${item.label}</p><h1>${item.title}</h1><p class="lead">${item.text}</p>
-    <div class="actions">${btn('Продолжить','next-insight')}${btn('Назад','back','back')}</div>
+function resultId() {
+  const scoring=session?.result ? cut() : null;
+  return demo || (scoring?.clear ? scoring.leaders[0] : null);
+}
+function result() {
+  const scoring = demo ? null : session?.result ? cut() : null;
+  if (!demo && !scoring) return home();
+  const ids = demo ? [demo] : scoring.leaders;
+  const images = ids.map(id=>byId[id]);
+  const first = images[0];
+  const areas = scoring?.clear ? scoring.rank.find(item=>item.id===first.id).areas.map(area=>contextLabels[area]) : [];
+  const need = scoring?.currentNeed ? byId[scoring.currentNeed].need : null;
+  const title = demo || scoring?.clear ? first.name : images.length ? 'Какие образы откликнулись' : 'Пока без одного ведущего образа';
+  return `<section class="frame editorial result enter">${art(first?.image ?? './art/hero.webp',first?.name)}<div>
+    <p class="eyebrow">${demo?'Пример результата':'Твой результат'}</p>
+    <h1 class="gold-text">${title}</h1>
+    ${demo || scoring?.clear ? `<p class="lead">${demo?'': 'По твоим ответам вероятнее всего откликается этот образ. '}${first.summary}</p>`:
+      images.length ? '<p class="lead">В ответах прозвучали близкие темы. Сравни эти образы со своим опытом.</p>':
+      '<p class="lead">В отношениях, делах и личном времени тебе могут быть важны разные вещи. По этим ответам выделить один образ пока рано.</p>'}
+    ${areas.length ? `<p class="muted">Эта тема повторилась ${areas.join(', ')}.</p>`:''}
+    ${images.length && !demo && !scoring.clear ? `<ul class="result-list">${images.map(a=>`<li><strong>${a.name}</strong> · ${a.need}</li>`).join('')}</ul>`:''}
+    ${need ? `<p class="muted">По твоему последнему ответу сейчас особенно важно: <strong>${need.toLowerCase()}</strong>.</p>`:''}
+    <p class="muted">Тест может ошибаться и служит для самонаблюдения. Прочитай все 17 описаний и сравни их с тем, что замечаешь за собой.</p>
+    <div class="actions">${btn('Забрать описания архетипов','telegram')}${nav('Другие продукты проекта','shop')}</div>
+    <p><small>Бесплатно после подписки в Telegram.</small></p>
   </div></section>`;
 }
-function resultId() { return demo && Object.hasOwn(byId,demo) ? demo : session?.result?.[0]; }
-function result() {
-  const id = resultId();
-  const a = Object.hasOwn(byId,id) ? byId[id] : null;
-  if (!a) return home();
-  const close = demo ? [] : (session.result??[]).slice(1).map(id=>byId[id]).filter(Boolean);
-  return `<section class="frame editorial result enter">${art(a.image,a.name)}<div>
-    <p class="eyebrow">${demo?'Демонстрация результата':'Твой внутренний Олимп'}</p>
-    <h1 class="gold-text">${a.name}</h1><p class="portrait-title">${a.title}</p>
-    <p class="lead">${demo?'Пример того, как выглядит результат.':'По твоим ответам тебе ближе всего этот архетипический образ.'} ${a.summary}</p>
-    <dl class="facts"><div><dt>Ведущая потребность</dt><dd>${a.need}</dd></div><div><dt>Что может задевать</dt><dd>${a.shadow}</dd></div><div><dt>Что можно попробовать сегодня</dt><dd>${a.practice}</dd></div></dl>
-    ${close.length?`<p class="muted">В твоих ответах также звучат образы: ${close.map(x=>x.name).join(', ')}.</p>`:''}
-    <div class="actions">${btn('Получить полное описание','telegram')}${demo?nav('К галерее','gallery','back'):btn('Пройти заново','restart','back')}</div>
-    <p><small>${hostedPreview?'В этой версии полное описание открывается прямо здесь.':`Персональный материал бесплатно в Telegram после подписки.${demo?' В деморежиме материал открывается здесь.':''}`}</small></p>
-    <small>Авторский инструмент самопознания. Опросник не проходил научную психодиагностическую валидацию.</small>
-  </div></section>`;
+function guide() {
+  if (!guideData) return `<section class="frame narrow enter"><h1>Архетипы Олимпа</h1>
+    <p role="status">${guideStatus || 'Открой описания по ссылке из Telegram после проверки подписки.'}</p>
+    ${btn('Забрать описания архетипов','telegram')}</section>`;
+  return `<section class="frame enter"><h1>Архетипы Олимпа</h1>
+    <p class="lead">Прочитай все 17 образов. Вспомни, что повторяется в отношениях, в делах и в свободное время.</p>
+    ${Object.entries(groups).map(([group,value])=>`<h2>${value.name}</h2><div class="tiles">${guideData.filter(a=>a.group===group).map(a=>`<details class="tile guide-card" id="guide-${a.id}">
+      <summary><strong>${esc(a.name)}</strong><small>${esc(a.need)}</small></summary>
+      <p>${esc(a.summary)}</p>
+      ${a.parts?.length?`<dl class="facts">${a.parts.map(([label,body])=>`<div><dt>${esc(label)}</dt><dd>${esc(body)}</dd></div>`).join('')}</dl>`:''}
+    </details>`).join('')}</div>`).join('')}
+    <div class="actions">${nav('Другие продукты проекта','shop','cta')}</div></section>`;
+}
+async function loadGuide() {
+  guideStatus = 'Открываем описания…';
+  render(false);
+  try {
+    const response = await fetch('./api/archetypes',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({access:guideAccess})});
+    if (!response.ok) throw Error();
+    const data = await response.json();
+    guideData = data.archetypes;
+    if (current==='guide') {
+      render(false);
+      const featured = document.getElementById('guide-'+data.featured);
+      if (featured) featured.open=true;
+    }
+  } catch {
+    guideStatus = 'Ссылка истекла или недоступна. Запроси новую через Telegram.';
+    if (current==='guide') render(false);
+  }
 }
 function gallery() {
   return `<section class="frame enter"><h1>Галерея архетипов</h1><p class="lead">Выбери любой образ, чтобы посмотреть пример результата.</p>
     <div class="tiles">${archetypes.map(a=>`<a class="tile gallery-tile" href="?view=result&amp;id=${a.id}" data-archetype="${a.id}"><img loading="lazy" src="${a.image}" alt=""><span>${a.name}</span></a>`).join('')}</div></section>`;
 }
-const cats = {free:'Бесплатно',guides:'PDF-материалы',main:'Книга, карты и программы'};
+const cats = {guides:'PDF-гиды',main:'Книга, карты и курс'};
 function shop() {
-  return `<section class="frame store enter"><h1>Сокровищница Олимпа</h1><p class="lead">Материалы Юлии Стояновой о потребностях, отношениях и реализации.</p>
+  return `<section class="frame store enter"><h1>Материалы «Союзов Олимпа»</h1><p class="lead">Выбери тему, которую хочешь разобрать глубже.</p>
     <div class="shop-tabs" role="group" aria-label="Категории">${Object.entries(cats).map(([id,title])=>`<button type="button" class="outline" data-category="${id}" aria-pressed="${id===category}">${title}</button>`).join('')}</div>
     <div class="tiles">${products.filter(p=>p.category===category).map(p=>`<button class="tile" data-product="${p.id}">${p.image?`<img class="tile-image" src="${p.image}" loading="lazy" alt="">`:''}
-    <h3>${p.name}</h3><p class="muted">${p.description}</p><span class="price">${price(p.cents)}</span></button>`).join('')}</div></section>`;
+    <h3>${p.name}</h3><p class="muted">${p.description}</p></button>`).join('')}</div></section>`;
 }
 function privacy() {
   return `<section class="frame narrow legal enter"><h1>Конфиденциальность</h1>
@@ -167,10 +206,10 @@ function dialog(title,body) {
   el.addEventListener('close',()=>el.remove(),{once:true});
   el.showModal();
 }
-function reveal(leaders) {
-  session.result = leaders;
+function reveal() {
+  session.result = true;
   saveSession(session);
-  track('test_completed',{count:7+session.extras.length});
+  track('test_completed',{count:baseCount+session.extras.length});
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return showResult();
   busy = true;
   app.innerHTML = `<section class="opening result-opening"><img src="./art/hero.webp" alt=""><span aria-hidden="true">✧</span><h1>Твой внутренний Олимп раскрывается…</h1></section>`;
@@ -185,22 +224,25 @@ function showResult() {
 function update() { saveSession(session); render(); }
 async function openReport() {
   const id = resultId();
-  const a = Object.hasOwn(byId,id) ? byId[id] : null;
-  if (!a) return;
   track('telegram_clicked');
-  if (demo || !config.telegram) {
-    dialog('Telegram в деморежиме',`<p>В подключенном боте человек запускает чат, подписывается на канал и подтверждает подписку. Здесь можно посмотреть этот сценарий без Telegram.</p>${btn('Запустить демобот','demo-start')}`);
+  if (standalone || demo) {
+    dialog('Описания в Telegram',`<p>В рабочей версии бот открывает описания после проверки подписки.</p>
+      <div class="actions"><a class="outline" href="${esc(config.channelUrl)}">Открыть канал</a>${btn('Посмотреть, как это работает','demo-start')}</div>`);
+    return;
+  }
+  if (!config.telegram) {
+    dialog('Канал проекта',`<p>Открытие описаний через бота появится здесь после его подключения. Канал уже можно открыть.</p><a class="cta" href="${esc(config.channelUrl)}">Открыть канал</a>`);
     return;
   }
   dialog('Переход в Telegram','<p role="status">Готовим персональную ссылку…</p>');
   const waiting = document.querySelector('#detail');
   try {
-    const r = await fetch('/api/results',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({id:a.id,source:attribution(),analytics:hasConsent()})});
+    const r = await fetch('./api/results',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id,source:attribution(),analytics:hasConsent()})});
     if (!r.ok) throw Error();
     const {url} = await r.json();
     if (!waiting.isConnected || !waiting.open) return;
-    dialog('Твой материал в Telegram',`<p>Открой бота и нажми «Запустить». Бот подскажет, как получить описание.</p><a class="cta" href="${esc(url)}">Открыть Telegram</a>`);
+    dialog('Описания в Telegram',`<p>Открой бота и нажми «Запустить». Бот проверит подписку и даст ссылку на все 17 описаний.</p><a class="cta" href="${esc(url)}">Открыть Telegram</a>`);
   } catch {
     if (waiting.isConnected && waiting.open) dialog('Ссылка пока недоступна',`<p>Попробуй еще раз через несколько секунд.</p>${btn('Повторить','telegram')}`);
   }
@@ -228,10 +270,10 @@ document.addEventListener('click',async event=>{
   if (product) {
     const p=products.find(item=>item.id===product);
     track('product_viewed',{product:p.id});
-    const url=productDestination(p);
-    const link=p.id==='test'?nav('Открыть тест','home','cta'):p.id==='report'?nav('Посмотреть примеры','gallery','cta'):
-      url?`<a class="cta" href="${esc(url)}">Открыть материал</a>`:'<p class="muted">Материал пока недоступен. Здесь появится ссылка, когда он будет готов.</p>';
-    dialog(p.name,`<p>${p.description}</p><p class="price">${price(p.cents)}</p>${link}`);
+    const url=productDestination(p,config.productLinks);
+    const link=url?'<a class="cta" href="'+esc(url)+'">Открыть страницу материала</a>':
+      '<p class="muted">Условия получения появятся в канале проекта.</p><a class="cta" href="'+esc(config.channelUrl)+'">Открыть Telegram</a>';
+    dialog(p.name,`<p>${p.description}</p>${link}`);
     return;
   }
   if (!action || busy) return;
@@ -258,13 +300,9 @@ document.addEventListener('click',async event=>{
     session.cursor--;
     return update();
   }
-  if (action==='next-insight') {
-    session.cursor++;
-    return update();
-  }
   if (action==='skip') {
     session.extras = session.extras.slice(0,session.cursor-stages.length);
-    return reveal(cut().leaders);
+    return reveal();
   }
   if (action==='clear') {
     session=null;
@@ -277,9 +315,8 @@ document.addEventListener('click',async event=>{
   }
   if (action==='demo-start') return dialog('Канал «Союзы Олимпа»',`<p>В живом боте здесь открывается канал проекта. Деморежим имитирует успешную подписку.</p>${btn('Проверить подписку в демо','demo-verify')}`);
   if (action==='demo-verify') {
-    const id=resultId();
-    const a=Object.hasOwn(byId,id) ? byId[id] : null;
-    if (a) dialog(a.name,`<p>${a.summary}</p><dl class="facts">${reportParts(a).map(([name,value])=>`<div><dt>${name}</dt><dd>${value}</dd></div>`).join('')}</dl>`);
+    guideData=archetypes;
+    move('guide');
   }
 });
 document.addEventListener('change',event=>{
@@ -305,18 +342,17 @@ document.addEventListener('submit',event=>{
     session.extras.splice(extraIndex,session.extras.length-extraIndex,id);
   }
   delete session.result;
-  track('question_answered',{number:typeof step==='number'?step+1:8+extraIndex});
+  track('question_answered',{number:typeof step==='number'?step+1:baseCount+extraIndex+1});
   session.cursor++;
   if (session.cursor>=stages.length) {
     const scoring=cut();
-    if (!scoring.question) return reveal(scoring.leaders);
+    if (!scoring.question) return reveal();
   }
-  if (typeof stages[session.cursor]==='string') track('insight_viewed',{number:Number(stages[session.cursor].slice(1))});
   update();
 });
 window.addEventListener('popstate',()=>move(getRoute(),{push:false,id:routeParams().get('id')}));
 render(false);
-if (hostedPreview) initMiniApp({
+if (!standalone) initMiniApp({
   canGoBack:()=>current!=='home',
   goBack:()=>{
     const details=document.querySelector('#detail');
@@ -328,5 +364,6 @@ if (hostedPreview) initMiniApp({
     move(demo?'gallery':'home');
   },
 });
-configured.then(()=>{if (['privacy','impressum'].includes(current)) render(false)});
+configured.then(()=>{if (['privacy','impressum','shop'].includes(current)) render(false)});
+if (!staticMode && current==='guide' && guideAccess) loadGuide();
 if (current==='home') track('landing_view');

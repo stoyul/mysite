@@ -32,3 +32,9 @@ dialog{max-height:min(88svh,780px);overflow:auto}.dialog-close{font-size:1.65rem
 .telegram-mini-app .masthead{padding-top:calc(.7rem + var(--tg-content-safe-area-inset-top,0px))}
 .telegram-mini-app .footer{padding-bottom:calc(.7rem + max(env(safe-area-inset-bottom),var(--tg-content-safe-area-inset-bottom,0px)))}
 @media(max-width:740px){.result .art img{object-position:50% 16%}}
+
+.result-list { padding-inline-start: 1.25rem; }
+.result-list li + li { margin-top: .5rem; }
+.guide-card summary { cursor: pointer; }
+.guide-card summary small { display: block; margin-top: .35rem; }
+.guide-card .facts { margin-top: 1rem; }
