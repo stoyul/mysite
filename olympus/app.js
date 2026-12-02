@@ -147,7 +147,7 @@ function result() {
     ${others.length && !demo ? `${scoring.clear?'<h2>Еще откликнулись</h2>':''}<ul class="result-list">${others.map(a=>`<li><strong>${a.name}</strong> · ${a.need}</li>`).join('')}</ul>`:''}
     ${needs.length ? `<p class="muted">Сейчас тебе особенно важно: <strong>${needs.join(' · ')}</strong>.</p>`:''}
     <p class="muted">Результат приблизительный. В отношениях, в работе и наедине с собой могут проявляться разные архетипы. Чтобы понять, какой у тебя ведущий, сравни описания и понаблюдай, какие мотивы повторяются в твоей жизни.</p>
-    <div class="actions">${btn('Читать разбор архетипов в Telegram','telegram')}${nav('Другие продукты проекта','shop')}</div>
+    <div class="actions">${hostedPreview && telegramPostUrl ? `<a class="cta" href="${esc(telegramPostUrl)}">Читать разбор архетипов в Telegram</a>` : btn('Читать разбор архетипов в Telegram','telegram')}${nav('Другие продукты проекта','shop')}</div>
     <p><small>Перейди в Telegram за ссылкой на разбор.</small></p>
   </div></section>`;
 }

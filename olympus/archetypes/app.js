@@ -65,7 +65,7 @@ function reader(index) {
     + '<div class="states"><section><h3>Когда мне этого не хватает</h3><p>' + escapeHtml(lines[4])
     + '</p></section><section><h3>Когда у меня есть опора</h3><p>' + escapeHtml(lines[5])
     + '</p></section></div><section class="question"><h3>Вопрос для себя</h3><p>' + escapeHtml(lines[6])
-    + '</p></section></div></article><nav class="bottom-nav" aria-label="Следующая карточка">'
+    + '</p></section><aside class="guides-cta" aria-label="PDF-гиды Союзов Олимпа"><h2>Продолжить знакомство с архетипами</h2><p>Выберите PDF-гид о том, что хотите разобрать подробнее: отношения, общение, конфликты или реализацию.</p><a href="../?view=shop">Посмотреть PDF-гиды</a></aside></div></article><nav class="bottom-nav" aria-label="Следующая карточка">'
     + (index > 0 ? '<a href="#card-' + index + '">Предыдущая</a>' : '<a href="#catalog">Все архетипы</a>')
     + (index < 16 ? '<a href="#card-' + (index + 2) + '">Следующая</a>' : '<a href="#catalog">Все архетипы</a>')
     + '</nav></section>';

@@ -1,5 +1,5 @@
 export const channelUrl = 'https://t.me/goddesslinea';
-export const telegramPostUrl = '';
+export const telegramPostUrl = 'https://t.me/goddesslinea/181';
 
 export const products = [
   {id:'gifts',name:'Искусство дарить',description:'Найди подарок, в котором человек узнает, что ты заметила важное для него.',image:'./art/pandemos.webp'},

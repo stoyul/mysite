@@ -107,3 +107,8 @@ blockquote{font:italic 22px/1.4 Georgia,serif;margin-top:24px}
 .catalog h1{font-size:clamp(37px,6vw,58px);letter-spacing:-.035em;margin-bottom:16px}
 .tile .tile-summary{line-height:1.5}
 .catalog .group-title{font-size:16px}
+
+.guides-cta{margin-top:28px;padding:clamp(20px,4vw,30px);border:1px solid #b59354;background:#f2ead7}
+.guides-cta p{margin:0 0 1rem}
+.guides-cta a{display:inline-block;padding:.7em 1.05em;background:#032d2c;color:#f5efe3;text-decoration:none;font-weight:700}
+.guides-cta a:hover,.guides-cta a:focus-visible{background:#17625a}
