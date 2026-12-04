@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Заявка на курс или индивидуальную консультацию с Юлией Стояновой.">
+  <title>Заявка · Союзы Олимпа</title>
+  <style>
+:root{color-scheme:dark;--text:#f1ece0;--muted:#d3d7ce;--gold:#e3c588;--deep:#0c211e;--panel:#142f29;--line:#577168}
+*{box-sizing:border-box}
+body{min-height:100vh;margin:0;padding:clamp(1rem,4vw,3.5rem);background:radial-gradient(ellipse at top,#214238,var(--deep) 62%);color:var(--text);font:1rem/1.52 Onest,Arial,sans-serif}
+.card{max-width:44rem;margin:auto;padding:clamp(1.25rem,5vw,3rem);border:1px solid #a48c60;background:var(--panel);border-radius:1rem}
+.brand{font-size:.84rem;letter-spacing:.14em;color:var(--gold);font-weight:650}
+h1{font:400 clamp(2.25rem,6vw,3.35rem)/1.07 Georgia,serif;margin:.7rem 0 1rem}
+p{margin:.65rem 0 1.2rem;color:var(--muted)}
+form{display:grid;gap:1rem;margin-top:1.6rem}
+fieldset{margin:0;padding:0;border:0}
+legend,label{font-weight:560}
+input:not([type=radio]),select{display:block;width:100%;font:inherit;color:var(--text);background:#102722;border:1px solid var(--line);border-radius:.4rem;padding:.7rem .8rem;margin-top:.35rem;min-height:2.85rem}
+select{padding-right:1.5rem}
+select:disabled{opacity:.64}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
+.choices{display:flex;flex-wrap:wrap;gap:.65rem 1.3rem;margin-top:.35rem}
+.choices label{padding:.45rem .7rem;border:1px solid var(--line);border-radius:.4rem}
+input[type=radio]{accent-color:var(--gold)}
+button{justify-self:start;min-height:3rem;background:var(--gold);color:#17291f;border:none;border-radius:.4rem;padding:.7rem 1.3rem;font:650 1rem Onest,Arial,sans-serif;cursor:pointer}
+button:disabled{opacity:.62;cursor:wait}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
+a{color:var(--gold)}
+.privacy{font-size:.86rem;margin:0}
+#result{margin:0}
+#result:empty{display:none}
+#result[data-kind=error]{color:#ffd1c0}
+@media(max-width:36rem){.row{grid-template-columns:1fr}}
+  .brand {text-decoration:none}
+  </style>
+  <script type="module">
+const form = document.querySelector("#request");
+const month = document.querySelector("#month");
+const day = document.querySelector("#day");
+const result = document.querySelector("#result");
+const submit = form.querySelector("button");
+const endpoint = "https://formsubmit.co/ajax/slingforyou@gmail.com";
+const today = new Date();
+const monthFormat = new Intl.DateTimeFormat("ru", { month: "long", year: "numeric" });
+const dateFormat = new Intl.DateTimeFormat("ru", { weekday: "short", day: "numeric", month: "long" });
+const twoDigits = (number) => String(number).padStart(2, "0");
+
+function addOption(select, label, value) {
+  select.add(new Option(label, value));
+}
+
+for (let index = 0; index < 12; index += 1) {
+  const date = new Date(today.getFullYear(), today.getMonth() + index, 1);
+  const value = `${date.getFullYear()}-${twoDigits(date.getMonth() + 1)}`;
+  addOption(month, monthFormat.format(date), value);
+}
+
+const requestedFormat = new URL(location.href).searchParams.get("format");
+if (requestedFormat === "consultation") form.elements.format.value = requestedFormat;
+
+month.addEventListener("change", () => {
+  day.replaceChildren(new Option(month.value ? "Выберите дату" : "Сначала месяц", ""));
+  day.disabled = !month.value;
+  if (!month.value) return;
+
+  const [year, monthNumber] = month.value.split("-").map(Number);
+  const first = year === today.getFullYear() && monthNumber === today.getMonth() + 1 ? today.getDate() : 1;
+  const last = new Date(year, monthNumber, 0).getDate();
+  for (let dateNumber = first; dateNumber <= last; dateNumber += 1) {
+    const date = new Date(year, monthNumber - 1, dateNumber);
+    addOption(day, dateFormat.format(date), `${month.value}-${twoDigits(dateNumber)}`);
+  }
+});
+
+function show(message, kind) {
+  result.textContent = message;
+  result.dataset.kind = kind;
+}
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (submit.disabled) return;
+  const input = new FormData(form);
+  const name = String(input.get("name")).trim();
+  const contact = String(input.get("contact")).trim();
+  if (!name || !contact) {
+    show("Укажите имя и контакт для ответа.", "error");
+    return;
+  }
+  const isCourse = input.get("format") === "course";
+  const format = isCourse ? "Курс" : "Индивидуальная консультация";
+  submit.disabled = true;
+  show("Отправляем заявку…", "pending");
+
+  try {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        "Формат": format,
+        "Месяц": input.get("month"),
+        "Желаемая дата": input.get("day"),
+        "Имя": name,
+        "Канал для ответа": input.get("channel"),
+        "Контакт": contact,
+        _subject: `Союзы Олимпа · ${format}`,
+        _template: "table",
+        _honey: input.get("website"),
+        _captcha: "false",
+      }),
+    });
+    const payload = await response.json();
+    if (/activat|confirm|verify/i.test(String(payload.message))) {
+      show("Отправка еще не подключена. Владелице формы нужно подтвердить почту в письме от FormSubmit.", "error");
+    } else if (response.ok && (payload.success === true || payload.success === "true")) {
+      show("Заявка отправлена. Дождитесь ответа Юлии в выбранном канале.", "success");
+      form.reset();
+      month.dispatchEvent(new Event("change"));
+      if (requestedFormat === "consultation") form.elements.format.value = requestedFormat;
+    } else {
+      throw new Error("The service did not accept the request.");
+    }
+  } catch {
+    show("Не удалось отправить заявку. Ваши данные остались в форме. Попробуйте еще раз.", "error");
+  } finally {
+    submit.disabled = false;
+  }
+});
+  </script>
+</head>
+<body>
+  <main class="card">
+    <a class="brand" href="/olympus/">СОЮЗЫ ОЛИМПА</a>
+    <h1>Заявка Юлии Стояновой</h1>
+    <p>Выберите формат и удобную дату. Юлия свяжется с вами, чтобы согласовать время консультации или сообщить о наборе на курс.</p>
+    <form id="request" aria-describedby="privacy">
+      <fieldset>
+        <legend>Формат</legend>
+        <div class="choices">
+          <label><input type="radio" name="format" value="course" checked> Курс</label>
+          <label><input type="radio" name="format" value="consultation"> Консультация</label>
+        </div>
+      </fieldset>
+      <div class="row">
+        <label>Месяц
+          <select id="month" name="month" required>
+            <option value="">Выберите месяц</option>
+          </select>
+        </label>
+        <label>Желаемая дата
+          <select id="day" name="day" required disabled>
+            <option value="">Сначала месяц</option>
+          </select>
+        </label>
+      </div>
+      <label>Ваше имя <input name="name" autocomplete="name" maxlength="80" required></label>
+      <div class="row">
+        <label>Где вам ответить
+          <select name="channel" required>
+            <option value="Telegram">Telegram</option>
+            <option value="Instagram">Instagram</option>
+          </select>
+        </label>
+        <label>Имя пользователя или ссылка
+          <input name="contact" placeholder="@username" maxlength="160" autocomplete="off" required>
+        </label>
+      </div>
+      <div hidden><input name="website" tabindex="-1" autocomplete="off"></div>
+      <p class="privacy" id="privacy">Данные нужны для ответа на вашу заявку. Отправку на почту обрабатывает <a href="https://formsubmit.co/privacy.pdf">FormSubmit</a>.</p>
+      <button type="submit">Отправить заявку</button>
+      <p id="result" role="status" aria-live="polite"></p>
+      <noscript><p>Для отправки заявки включите JavaScript в браузере.</p></noscript>
+    </form>
+  </main>
+</body>
+</html>
+
