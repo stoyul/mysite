@@ -13,6 +13,7 @@ body{min-height:100vh;margin:0;padding:clamp(1rem,4vw,3.5rem);background:radial-
 .brand{font-size:.84rem;letter-spacing:.14em;color:var(--gold);font-weight:650}
 h1{font:400 clamp(2.25rem,6vw,3.35rem)/1.07 Georgia,serif;margin:.7rem 0 1rem}
 p{margin:.65rem 0 1.2rem;color:var(--muted)}
+form[hidden]{display:none}
 form{display:grid;gap:1rem;margin-top:1.6rem}
 fieldset{margin:0;padding:0;border:0}
 legend,label{font-weight:560}
@@ -28,148 +29,88 @@ button:disabled{opacity:.62;cursor:wait}
 button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
 a{color:var(--gold)}
 .privacy{font-size:.86rem;margin:0}
-#result{margin:0}
-#result:empty{display:none}
-#result[data-kind=error]{color:#ffd1c0}
 @media(max-width:36rem){.row{grid-template-columns:1fr}}
   .brand {text-decoration:none}
   </style>
   <script type="module">
-const form = document.querySelector("#request");
+const query = new URLSearchParams(location.search);
 const month = document.querySelector("#month");
-const day = document.querySelector("#day");
-const result = document.querySelector("#result");
-const submit = form.querySelector("button");
-const endpoint = "https://formsubmit.co/ajax/slingforyou@gmail.com";
+const form = document.querySelector("#request");
+const channel = document.querySelector("#channel");
+const contact = document.querySelector("#contact");
 const today = new Date();
 const monthFormat = new Intl.DateTimeFormat("ru", { month: "long", year: "numeric" });
-const dateFormat = new Intl.DateTimeFormat("ru", { weekday: "short", day: "numeric", month: "long" });
-const twoDigits = (number) => String(number).padStart(2, "0");
-
-function addOption(select, label, value) {
-  select.add(new Option(label, value));
-}
 
 for (let index = 0; index < 12; index += 1) {
   const date = new Date(today.getFullYear(), today.getMonth() + index, 1);
-  const value = `${date.getFullYear()}-${twoDigits(date.getMonth() + 1)}`;
-  addOption(month, monthFormat.format(date), value);
+  const label = monthFormat.format(date);
+  month.add(new Option(label, label));
 }
 
-const requestedFormat = new URL(location.href).searchParams.get("format");
-if (requestedFormat === "consultation") form.elements.format.value = requestedFormat;
-
-month.addEventListener("change", () => {
-  day.replaceChildren(new Option(month.value ? "Выберите дату" : "Сначала месяц", ""));
-  day.disabled = !month.value;
-  if (!month.value) return;
-
-  const [year, monthNumber] = month.value.split("-").map(Number);
-  const first = year === today.getFullYear() && monthNumber === today.getMonth() + 1 ? today.getDate() : 1;
-  const last = new Date(year, monthNumber, 0).getDate();
-  for (let dateNumber = first; dateNumber <= last; dateNumber += 1) {
-    const date = new Date(year, monthNumber - 1, dateNumber);
-    addOption(day, dateFormat.format(date), `${month.value}-${twoDigits(dateNumber)}`);
-  }
-});
-
-function show(message, kind) {
-  result.textContent = message;
-  result.dataset.kind = kind;
+if (query.get("format") === "consultation") {
+  document.querySelector("#consultation").checked = true;
 }
 
-form.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (submit.disabled) return;
-  const input = new FormData(form);
-  const name = String(input.get("name")).trim();
-  const contact = String(input.get("contact")).trim();
-  if (!name || !contact) {
-    show("Укажите имя и контакт для ответа.", "error");
-    return;
-  }
-  const isCourse = input.get("format") === "course";
-  const format = isCourse ? "Курс" : "Индивидуальная консультация";
-  submit.disabled = true;
-  show("Отправляем заявку…", "pending");
+function updateContact() {
+  const email = channel.value === "Электронная почта";
+  document.querySelector("#contact-label").textContent = email ? "Ваш электронный адрес" : "Имя пользователя или ссылка";
+  contact.type = email ? "email" : "text";
+  contact.name = email ? "email" : "Контакт";
+  contact.placeholder = email ? "name@example.com" : "@username или t.me/username";
+  contact.autocomplete = email ? "email" : "off";
+}
 
-  try {
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({
-        "Формат": format,
-        "Месяц": input.get("month"),
-        "Желаемая дата": input.get("day"),
-        "Имя": name,
-        "Канал для ответа": input.get("channel"),
-        "Контакт": contact,
-        _subject: `Союзы Олимпа · ${format}`,
-        _template: "table",
-        _honey: input.get("website"),
-        _captcha: "false",
-      }),
-    });
-    const payload = await response.json();
-    if (/activat|confirm|verify/i.test(String(payload.message))) {
-      show("Отправка еще не подключена. Владелице формы нужно подтвердить почту в письме от FormSubmit.", "error");
-    } else if (response.ok && (payload.success === true || payload.success === "true")) {
-      show("Заявка отправлена. Дождитесь ответа Юлии в выбранном канале.", "success");
-      form.reset();
-      month.dispatchEvent(new Event("change"));
-      if (requestedFormat === "consultation") form.elements.format.value = requestedFormat;
-    } else {
-      throw new Error("The service did not accept the request.");
-    }
-  } catch {
-    show("Не удалось отправить заявку. Ваши данные остались в форме. Попробуйте еще раз.", "error");
-  } finally {
-    submit.disabled = false;
-  }
+channel.addEventListener("change", () => {
+  contact.value = "";
+  updateContact();
 });
+updateContact();
+
+if (query.get("status") === "sent") {
+  document.querySelector("h1").textContent = "Заявка отправлена";
+  document.querySelector("main > p").textContent = "Спасибо! Мы с вами свяжемся по указанному контакту.";
+  form.hidden = true;
+  history.replaceState(null, "", location.pathname);
+}
   </script>
 </head>
 <body>
   <main class="card">
     <a class="brand" href="/olympus/">СОЮЗЫ ОЛИМПА</a>
-    <h1>Заявка Юлии Стояновой</h1>
-    <p>Выберите формат и удобную дату. Юлия свяжется с вами, чтобы согласовать время консультации или сообщить о наборе на курс.</p>
-    <form id="request" aria-describedby="privacy">
+    <h1>Заявка в «Союзы Олимпа»</h1>
+    <p>Выберите формат и удобный месяц. Мы с вами свяжемся, чтобы согласовать консультацию или рассказать о наборе на курс.</p>
+    <form id="request" method="post" action="https://formsubmit.co/slingforyou@gmail.com" aria-describedby="privacy">
+      <input type="hidden" name="_subject" value="Новая заявка · Союзы Олимпа">
+      <input type="hidden" name="_template" value="table">
+      <input type="hidden" name="_next" value="https://yuliastoyanova.com/olympus/zayavka/?status=sent">
       <fieldset>
         <legend>Формат</legend>
         <div class="choices">
-          <label><input type="radio" name="format" value="course" checked> Курс</label>
-          <label><input type="radio" name="format" value="consultation"> Консультация</label>
+          <label><input type="radio" name="Формат" id="course" value="Курс" checked> Курс</label>
+          <label><input type="radio" name="Формат" id="consultation" value="Индивидуальная консультация"> Консультация</label>
         </div>
       </fieldset>
-      <div class="row">
-        <label>Месяц
-          <select id="month" name="month" required>
-            <option value="">Выберите месяц</option>
-          </select>
-        </label>
-        <label>Желаемая дата
-          <select id="day" name="day" required disabled>
-            <option value="">Сначала месяц</option>
-          </select>
-        </label>
-      </div>
-      <label>Ваше имя <input name="name" autocomplete="name" maxlength="80" required></label>
+      <label>Желаемый месяц
+        <select id="month" name="Желаемый месяц" required>
+          <option value="">Выберите месяц</option>
+        </select>
+      </label>
+      <label>Ваше имя <input name="Имя" autocomplete="name" maxlength="80" required></label>
       <div class="row">
         <label>Где вам ответить
-          <select name="channel" required>
+          <select id="channel" name="Канал для ответа" required>
             <option value="Telegram">Telegram</option>
-            <option value="Instagram">Instagram</option>
+            <option value="Электронная почта">Электронная почта</option>
           </select>
         </label>
-        <label>Имя пользователя или ссылка
-          <input name="contact" placeholder="@username" maxlength="160" autocomplete="off" required>
+        <label><span id="contact-label">Имя пользователя или ссылка</span>
+          <input id="contact" name="Контакт" placeholder="@username" maxlength="160" autocomplete="off" required>
         </label>
       </div>
-      <div hidden><input name="website" tabindex="-1" autocomplete="off"></div>
-      <p class="privacy" id="privacy">Данные нужны для ответа на вашу заявку. Отправку на почту обрабатывает <a href="https://formsubmit.co/privacy.pdf">FormSubmit</a>.</p>
+      <div hidden><input name="_honey" tabindex="-1" autocomplete="off"></div>
+      <p class="privacy" id="privacy">Мы используем эти данные, чтобы с вами связаться. Доставку заявки обрабатывает <a href="https://formsubmit.co/privacy.pdf">FormSubmit</a>.</p>
       <button type="submit">Отправить заявку</button>
-      <p id="result" role="status" aria-live="polite"></p>
+      
       <noscript><p>Для отправки заявки включите JavaScript в браузере.</p></noscript>
     </form>
   </main>
