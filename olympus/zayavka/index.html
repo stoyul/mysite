@@ -31,6 +31,10 @@ a{color:var(--gold)}
 .privacy{font-size:.86rem;margin:0}
 @media(max-width:36rem){.row{grid-template-columns:1fr}}
   .brand {text-decoration:none}
+    .handoff{padding:1rem;border:1px solid var(--line);border-radius:.4rem}
+  .handoff textarea{display:block;width:100%;min-height:8rem;margin:.65rem 0;padding:.65rem;color:var(--text);background:#102722;border:1px solid var(--line);border-radius:.4rem;font:inherit;resize:vertical}
+  .handoff p{margin:.5rem 0}
+  .handoff-actions{display:flex;align-items:center;flex-wrap:wrap;gap:.75rem}
   </style>
   <script type="module">
 const query = new URLSearchParams(location.search);
@@ -38,6 +42,10 @@ const month = document.querySelector("#month");
 const form = document.querySelector("#request");
 const channel = document.querySelector("#channel");
 const contact = document.querySelector("#contact");
+const handoff = document.querySelector("#handoff");
+const draft = document.querySelector("#draft");
+const openChat = document.querySelector("#open-chat");
+const copyStatus = document.querySelector("#copy-status");
 const today = new Date();
 const monthFormat = new Intl.DateTimeFormat("ru", { month: "long", year: "numeric" });
 
@@ -51,13 +59,30 @@ if (query.get("format") === "consultation") {
   document.querySelector("#consultation").checked = true;
 }
 
+const contactOptions = {
+  "Telegram": {
+    label: "Имя пользователя или ссылка",
+    placeholder: "@username или t.me/username",
+    type: "text",
+  },
+  "Электронная почта": {
+    label: "Ваш электронный адрес",
+    placeholder: "name@example.com",
+    type: "email",
+  },
+  "Instagram": {
+    label: "Имя пользователя или ссылка",
+    placeholder: "@username или instagram.com/username",
+    type: "text",
+  },
+};
+
 function updateContact() {
-  const email = channel.value === "Электронная почта";
-  document.querySelector("#contact-label").textContent = email ? "Ваш электронный адрес" : "Имя пользователя или ссылка";
-  contact.type = email ? "email" : "text";
-  contact.name = email ? "email" : "Контакт";
-  contact.placeholder = email ? "name@example.com" : "@username или t.me/username";
-  contact.autocomplete = email ? "email" : "off";
+  const option = contactOptions[channel.value];
+  document.querySelector("#contact-label").textContent = option.label;
+  contact.type = option.type;
+  contact.placeholder = option.placeholder;
+  contact.autocomplete = option.type === "email" ? "email" : "off";
 }
 
 channel.addEventListener("change", () => {
@@ -66,12 +91,51 @@ channel.addEventListener("change", () => {
 });
 updateContact();
 
-if (query.get("status") === "sent") {
-  document.querySelector("h1").textContent = "Заявка отправлена";
-  document.querySelector("main > p").textContent = "Спасибо! Мы с вами свяжемся по указанному контакту.";
-  form.hidden = true;
-  history.replaceState(null, "", location.pathname);
-}
+form.addEventListener("input", () => {
+  handoff.hidden = true;
+  openChat.removeAttribute("href");
+  draft.value = "";
+  copyStatus.textContent = "";
+});
+
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const input = new FormData(form);
+  const name = String(input.get("Имя") ?? "").trim();
+  const handle = contact.value.trim();
+  if (!name || !handle) {
+    document.querySelector(name ? "#contact" : "input[name='Имя']").focus();
+    return;
+  }
+
+  const message = [
+    "Здравствуйте! Хочу оставить заявку в «Союзы Олимпа».",
+    "",
+    `Формат: ${input.get("Формат")}`,
+    `Желаемый месяц: ${input.get("Желаемый месяц")}`,
+    `Имя: ${name}`,
+    `Контакт для ответа: ${channel.value}, ${handle}`,
+  ].join("\n");
+  const url = new URL("https://t.me/stoyul");
+  url.searchParams.set("text", message);
+  draft.value = message;
+  openChat.href = url.href;
+  handoff.hidden = false;
+  openChat.click();
+});
+
+document.querySelector("#copy-draft").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(draft.value);
+    copyStatus.textContent = "Текст скопирован.";
+  } catch {
+    draft.focus();
+    draft.select();
+    copyStatus.textContent = "Текст выделен. Скопируйте его вручную.";
+  }
+});
+
+form.hidden = false;
   </script>
 </head>
 <body>
@@ -79,10 +143,7 @@ if (query.get("status") === "sent") {
     <a class="brand" href="/olympus/">СОЮЗЫ ОЛИМПА</a>
     <h1>Заявка в «Союзы Олимпа»</h1>
     <p>Выберите формат и удобный месяц. Мы с вами свяжемся, чтобы согласовать консультацию или рассказать о наборе на курс.</p>
-    <form id="request" method="post" action="https://formsubmit.co/slingforyou@gmail.com" aria-describedby="privacy">
-      <input type="hidden" name="_subject" value="Новая заявка · Союзы Олимпа">
-      <input type="hidden" name="_template" value="table">
-      <input type="hidden" name="_next" value="https://yuliastoyanova.com/olympus/zayavka/?status=sent">
+    <form id="request" hidden aria-describedby="privacy">
       <fieldset>
         <legend>Формат</legend>
         <div class="choices">
@@ -101,18 +162,26 @@ if (query.get("status") === "sent") {
           <select id="channel" name="Канал для ответа" required>
             <option value="Telegram">Telegram</option>
             <option value="Электронная почта">Электронная почта</option>
+            <option value="Instagram">Instagram</option>
           </select>
         </label>
         <label><span id="contact-label">Имя пользователя или ссылка</span>
           <input id="contact" name="Контакт" placeholder="@username" maxlength="160" autocomplete="off" required>
         </label>
       </div>
-      <div hidden><input name="_honey" tabindex="-1" autocomplete="off"></div>
-      <p class="privacy" id="privacy">Мы используем эти данные, чтобы с вами связаться. Доставку заявки обрабатывает <a href="https://formsubmit.co/privacy.pdf">FormSubmit</a>.</p>
-      <button type="submit">Отправить заявку</button>
-      
-      <noscript><p>Для отправки заявки включите JavaScript в браузере.</p></noscript>
+      <p class="privacy" id="privacy">Откроется чат с @stoyul. Проверьте текст заявки и нажмите «Отправить» в Telegram.</p>
+      <button type="submit">Открыть заявку в Telegram</button>
+      <section class="handoff" id="handoff" hidden aria-label="Готовый текст заявки">
+        <p>Если Telegram открыл чат без текста, скопируйте заявку и вставьте ее в сообщение.</p>
+        <label>Текст заявки <textarea id="draft" readonly rows="6"></textarea></label>
+        <div class="handoff-actions">
+          <button type="button" id="copy-draft">Скопировать текст</button>
+          <a id="open-chat" target="_blank" rel="noopener noreferrer">Открыть чат с @stoyul</a>
+        </div>
+        <p id="copy-status" role="status"></p>
+      </section>
     </form>
+    <noscript><p><a href="https://t.me/stoyul">Написать в Telegram</a></p></noscript>
   </main>
 </body>
 </html>
