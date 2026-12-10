@@ -72,7 +72,7 @@ export function createApi(store,settings,transport=fetch) {
         !Array.isArray(matches) || matches.length>3 || matches.some(candidate=>
           typeof candidate!=='string' || candidate===data.archetype || !Object.hasOwn(byId,candidate))
       )) return json(res,400);
-      const outcome=await telegram.miniApp(id,data.stage,data.archetype,data.attempt,[...new Set(matches)]);
+      const outcome=await telegram.miniApp(id,data.stage,data.archetype,data.attempt,[...new Set(matches)],data.retry===true);
       return outcome?json(res,200,outcome):json(res,403);
     }
     if (pathname==='/api/results') {

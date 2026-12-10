@@ -142,7 +142,7 @@ export function createTelegram(bot,store,website,transport=fetch,productLinks={}
       else store.resultDelivery(id,contact.attempt,'pending',Date.now()+Math.max(30,error.retryAfter ?? 0)*1000);
     }
   }
-  function miniApp(id,stage,archetype,attempt,matches) {
+  function miniApp(id,stage,archetype,attempt,matches,retry=false) {
     return serialize(id,async()=>{
       const contact=store.contact(id);
       if (!contact || contact.blocked) return null;
@@ -151,9 +151,12 @@ export function createTelegram(bot,store,website,transport=fetch,productLinks={}
         return {ok:true};
       }
       store.contactCompleted(id,archetype,attempt,matches);
+      if (retry && contact.attempt===attempt && contact.delivery==='failed') {
+        store.resultDelivery(id,attempt,'pending',Date.now());
+      }
       await deliverResult(id);
       const current=store.contact(id);
-      return {ok:true,delivery:current.attempt===attempt?current.delivery:'superseded'};
+      return {ok:true,delivery:current.blocked?'blocked':current.attempt===attempt?current.delivery:'superseded'};
     });
   }
   function event(chat,name) {

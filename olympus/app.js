@@ -31,6 +31,7 @@ let miniAppActive = false;
 let deliveryStatus = '';
 let deliveryAttempt = '';
 let sendingResult = false;
+const botChatUrl = 'https://t.me/soyuzyolimpa_bot';
 const guideAccess = new URLSearchParams(location.hash.slice(1)).get('access');
 const configured = staticMode ? Promise.resolve() : fetch('./api/config').then(r=>r.json()).then(value=>Object.assign(config,value)).catch(()=>{});
 
@@ -178,7 +179,9 @@ function result() {
     ${variants?.length ? `<p class="muted">В разборе можно сравнить два проявления этого архетипа: ${new Intl.ListFormat('ru').format(variants)}.</p>`:''}
     <p class="muted">Результат приблизительный. В общении, в делах и наедине с собой могут проявляться разные архетипы. Чтобы понять, какой у тебя ведущий, сравни описания и понаблюдай, какие мотивы повторяются в твоей жизни.</p>
     <div class="actions">${!standalone && telegramPostUrl ? `<a class="cta" href="${esc(telegramPostUrl)}">Читать разбор архетипов в Telegram</a>` : btn('Читать разбор архетипов в Telegram','telegram')}${nav('Другие продукты проекта','shop')}</div>
-    ${miniAppActive && !demo ? `<p role="status" id="bot-delivery">${deliveryStatus}</p>${btn('Проверить отправку в чат','retry-bot','outline')}` : '<p><small>Перейди в Telegram за ссылкой на разбор.</small></p>'}
+    ${miniAppActive && !demo ? `<p role="status" id="bot-delivery">${deliveryStatus}</p>
+      <div class="actions"><button class="outline" type="button" data-action="retry-bot" ${sendingResult?'disabled':''}>${sendingResult?'Проверяем отправку…':'Проверить отправку в чат'}</button>
+      <a class="outline" data-action="open-bot-chat" href="${botChatUrl}">Открыть чат с ботом</a></div>` : '<p><small>Перейди в Telegram за ссылкой на разбор.</small></p>'}
   </div></section>`;
 }
 function guide() {
@@ -270,38 +273,71 @@ function showResult() {
   move('result');
 }
 async function miniAppEvent(stage,fields={}) {
-  if (!miniAppActive) return null;
+  if (!miniAppActive) return {};
+  const controller = new AbortController();
+  const timeout = setTimeout(()=>controller.abort(),12_000);
   try {
     const response=await fetch('./api/miniapp',{
-      method:'POST',headers:{'Content-Type':'application/json'},keepalive:true,
+      method:'POST',headers:{'Content-Type':'application/json'},keepalive:true,signal:controller.signal,
       body:JSON.stringify({stage,initData:window.Telegram.WebApp.initData,...fields}),
     });
-    return response.ok ? await response.json() : null;
-  } catch { return null; }
+    return response.ok ? (await response.json()) ?? {} : {status:response.status};
+  } catch {
+    return {};
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+function showDeliveryStatus(message) {
+  deliveryStatus=message;
+  const status=document.querySelector('#bot-delivery');
+  if (status) status.textContent=message;
+  const button=document.querySelector('[data-action="retry-bot"]');
+  if (button) {
+    button.disabled=sendingResult;
+    button.textContent=sendingResult?'Проверяем отправку…':'Проверить отправку в чат';
+  }
+}
+function deliveryMessage(outcome) {
+  switch (outcome.delivery) {
+    case 'sent':
+      return 'Результат отправлен. Открой чат с ботом, чтобы его увидеть.';
+    case 'pending':
+      return 'Отправка в очереди. Проверь чат через минуту.';
+    case 'superseded':
+      return 'Для этого чата есть более свежий результат. Открой чат с ботом.';
+  }
+  if (outcome.status===401) return 'Сеанс Telegram истек. Открой чат с ботом и снова нажми «Пройти тест», чтобы отправить сохраненный результат.';
+  if (outcome.status===403 || outcome.delivery==='blocked') return 'Открой чат с ботом, разблокируй его при необходимости и нажми «Запустить». Затем вернись сюда и проверь отправку.';
+  return 'Пока не удалось подтвердить отправку. Попробуй проверить еще раз через минуту.';
 }
 async function sendMiniAppResult(retry=false) {
   if (!miniAppActive || !session?.result || demo || sendingResult) return;
   if (!session.botAttempt) {
-    session.botAttempt=crypto.randomUUID();
-    saveSession(session);
+    try {
+      session.botAttempt=crypto.randomUUID?.() ??
+        [4,2,2,2,6].map(length=>Array.from(crypto.getRandomValues(new Uint8Array(length)),
+          value=>value.toString(16).padStart(2,'0')).join('')).join('-');
+      saveSession(session);
+    } catch {
+      showDeliveryStatus('Открой тест заново из чата с ботом, чтобы отправить результат.');
+      return;
+    }
   }
   const attempt=session.botAttempt;
   if (!retry && attempt===deliveryAttempt) return;
   deliveryAttempt=attempt;
   sendingResult=true;
+  showDeliveryStatus('Связываемся с ботом…');
   const archetype=resultId();
   const matches=cut().leaders.filter(id=>id!==archetype);
-  const outcome=await miniAppEvent('completed',{archetype,attempt,matches});
+  const outcome=await miniAppEvent('completed',{archetype,attempt,matches,retry});
   sendingResult=false;
   if (attempt!==session?.botAttempt) {
     if (current==='result') void sendMiniAppResult();
     return;
   }
-  deliveryStatus=outcome?.delivery==='sent'?'Результат отправлен в чат с ботом.'
-    :outcome?.delivery==='pending'?'Бот отправит результат, как только Telegram примет сообщение.'
-    :'Результат доступен здесь. Чтобы проверить отправку, нажми кнопку ниже.';
-  const status=document.querySelector('#bot-delivery');
-  if (status) status.textContent=deliveryStatus;
+  showDeliveryStatus(deliveryMessage(outcome));
 }
 function update() { saveSession(session); render(); }
 async function openReport() {
@@ -335,7 +371,7 @@ document.addEventListener('error',event=>{
   if (image instanceof HTMLImageElement) image.closest('.art')?.classList.add('missing');
 },true);
 document.addEventListener('click',async event=>{
-  const target = event.target.closest('button,a[data-nav],a[data-archetype]');
+  const target = event.target.closest('button,a[data-nav],a[data-archetype],a[data-action]');
   if (!target || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   const {nav:page,action,archetype,product,category:filter,choice} = target.dataset;
   if (choice && current==='quiz' && !busy) return toggleAnswer(target,choice);
@@ -398,6 +434,10 @@ document.addEventListener('click',async event=>{
     return openReport();
   }
   if (action==='retry-bot') return sendMiniAppResult(true);
+  if (action==='open-bot-chat' && window.Telegram?.WebApp?.openTelegramLink) {
+    event.preventDefault();
+    window.Telegram.WebApp.openTelegramLink(botChatUrl);
+  }
   if (action==='demo-start') return dialog('Канал «Союзы Олимпа»',`<p>В живом боте здесь открывается канал проекта. Деморежим имитирует успешную подписку.</p>${btn('Проверить подписку в демо','demo-verify')}`);
   if (action==='demo-verify') {
     guideData=archetypes;
