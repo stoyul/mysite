@@ -8,6 +8,9 @@ export const groups = {
 
 export const baseCount = questionBank.length;
 export const unsure = 'unsure';
+export const maxChoices = 3;
+export const answerOrder = answer => Array.isArray(answer) ? answer :
+  typeof answer === 'string' && answer !== unsure ? [answer] : [];
 export const contextLabels = { personal: 'в личном времени', work: 'в делах', close: 'в общении с близкими' };
 
 export function pool(group) {
@@ -22,23 +25,32 @@ export function baseQuestion(group, index) {
 }
 
 export function validBaseAnswer(group, index, answer) {
-  return Number.isInteger(index) && index >= 0 && index < baseCount && Object.hasOwn(groups, group) &&
-    (answer === unsure || (typeof answer === 'string' && Object.hasOwn(answerBank[group], answer)));
+  if (!Number.isInteger(index) || index < 0 || index >= baseCount || !Object.hasOwn(groups, group)) return false;
+  if (answer === unsure) return true;
+  const choices = answerOrder(answer);
+  return choices.length > 0 && choices.length <= maxChoices && new Set(choices).size === choices.length &&
+    Array.from(choices).every(id => typeof id === 'string' && Object.hasOwn(answerBank[group], id));
 }
 
 export function evaluate(group, base) {
   if (!Array.isArray(base) || base.length !== baseCount ||
       !Array.from(base).every((answer, index) => validBaseAnswer(group, index, answer))) return null;
 
+  const answers = base.map(answerOrder);
   const rank = pool(group).map(({ id }) => {
-    const areas = base.flatMap((answer, index) => answer === id ? [questionBank[index].area] : []);
-    return { id, points: areas.length, areas: [...new Set(areas)] };
+    const matches = answers.flatMap((ordered, index) => {
+      const priority = ordered.indexOf(id);
+      return priority < 0 ? [] : [{ area: questionBank[index].area, points: maxChoices - priority }];
+    });
+    const points = matches.reduce((sum, match) => sum + match.points, 0);
+    return { id, points, mentions: matches.length, areas: [...new Set(matches.map(match => match.area))] };
   }).filter(item => item.points > 0)
-    .sort((a, b) => b.points - a.points || b.areas.length - a.areas.length);
+    .sort((a, b) => b.points - a.points || b.areas.length - a.areas.length || b.mentions - a.mentions);
 
   const [first, second] = rank;
-  const clear = Boolean(first?.areas.length >= 2 && first.points >= 3 && first.points - (second?.points ?? 0) >= 2);
-  const repeated = rank.filter(item => item.points >= 2);
+  const clear = Boolean(first?.areas.length >= 2 && first.mentions >= 3 &&
+    first.points - (second?.points ?? 0) >= maxChoices * 2);
+  const repeated = rank.filter(item => item.mentions >= 2);
   const candidates = repeated.length ? repeated : rank;
   // Only show a shortlist when the answers give room to favor some images over the rest.
   const leaders = !repeated.length && candidates.length > 3 ? [] : candidates.slice(0, 3).map(item => item.id);

@@ -39,3 +39,9 @@ dialog{max-height:min(88svh,780px);overflow:auto}.dialog-close{font-size:1.65rem
 .guide-card summary small { display: block; margin-top: .35rem; }
 .guide-card .facts { margin-top: 1rem; }
 
+
+.ranked-choice {width:100%;color:var(--ivory);text-align:left}
+.ranked-choice[aria-pressed="true"] {border-color:var(--gold);background:#164843}
+.rank-number {display:grid;place-items:center;flex:0 0 1.5rem;height:1.5rem;border:1px solid var(--line);border-radius:50%;color:var(--light);font-size:.8rem;font-weight:700}
+.ranked-choice[aria-pressed="true"] .rank-number {border-color:var(--gold)}
+.rank-status {min-height:1.57em;margin:.55rem 0 0;font-size:.9rem}

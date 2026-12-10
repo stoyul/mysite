@@ -1,4 +1,4 @@
-import { groups, baseCount, validBaseAnswer } from './quiz.js?v=20261210-7';
+import { groups, baseCount, validBaseAnswer } from './quiz.js?v=20261210-7x3';
 
 const key = 'olympus.session.v3';
 const consent = 'olympus.analytics.v1';

@@ -1,9 +1,9 @@
 import { initMiniApp, syncMiniAppBack } from './miniapp.js';
 import { productDestination } from './payments.js';
 import { archetypes, byId } from './archetypes.js?v=20261210-7';
-import { groups, baseCount, unsure, contextLabels, baseQuestion, validBaseAnswer, evaluate } from './quiz.js?v=20261210-7';
+import { groups, baseCount, unsure, maxChoices, answerOrder, contextLabels, baseQuestion, validBaseAnswer, evaluate } from './quiz.js?v=20261210-7x3';
 import { products, channelUrl, telegramPostUrl } from './content.js';
-import { loadSession, saveSession, setConsent, hasConsent, attribution, track } from './session.js?v=20261210-7';
+import { loadSession, saveSession, setConsent, hasConsent, attribution, track } from './session.js?v=20261210-7x3';
 
 const app = document.querySelector('#app');
 const routes = new Set(['home','profile','quiz','shop','privacy','impressum','gallery','result','guide']);
@@ -22,6 +22,7 @@ let current = getRoute();
 let category = 'guides';
 let animation = 0;
 let busy = false;
+let selection = [];
 let demo = Object.hasOwn(byId,params.get('id')) ? params.get('id') : null;
 let config = {telegram:false, channelUrl, telegramPostUrl, productLinks:{}, legal:{}};
 let guideData = null;
@@ -101,24 +102,47 @@ function quiz() {
   if (session.result) return result();
   const step = session.cursor;
   const q = baseQuestion(session.group,step);
-  const chosen = session.base[step];
+  selection = answerOrder(session.base[step]).slice();
   return `<section class="frame narrow question enter">
     <div class="progress-row">${btn('Назад','back','back')}<small>Вопрос ${step+1} из ${baseCount}</small></div>
     <div class="track" role="progressbar" aria-label="Вопросы" aria-valuemin="1" aria-valuemax="${baseCount}" aria-valuenow="${step+1}"><i style="width:${((step+1)/baseCount)*100}%"></i></div>
     <h1 id="question-title">${q.title}</h1>
-    <p class="muted" id="answer-help">Выбери один ответ, который чаще всего про тебя.</p>
+    <p class="muted" id="answer-help">Выбери от одного до трех ответов. Начни с того, который больше всего про тебя.</p>
     <form id="question">
       <fieldset class="options" aria-labelledby="question-title" aria-describedby="answer-help">
-        ${q.options.map(({id,text}) =>
-          `<label class="choice"><input type="radio" name="answer" value="${id}" ${chosen===id?'checked':''} required><span>${text}</span></label>`
-        ).join('')}
+        ${q.options.map(({id,text}) => {
+          const priority = selection.indexOf(id) + 1;
+          return `<button class="choice ranked-choice" type="button" data-choice="${id}" aria-pressed="${Boolean(priority)}"${priority ? ` aria-description="Приоритет ${priority}"` : ''}><span class="rank-number" aria-hidden="true">${priority || ''}</span><span>${text}</span></button>`;
+        }).join('')}
       </fieldset>
+      <p class="muted rank-status" data-rank-status role="status">${selection.length ? `Выбрано: ${selection.length} из ${maxChoices}.` : ''}</p>
       <div class="actions">
-        <button class="cta" type="submit" ${!chosen || chosen===unsure?'disabled':''}>${step===baseCount-1?'Посмотреть результат':'Далее'}</button>
+        <button class="cta" type="submit" ${selection.length?'':'disabled'}>${step===baseCount-1?'Посмотреть результат':'Далее'}</button>
         ${btn('Ни один ответ не подходит','skip','back')}
       </div>
     </form>
   </section>`;
+}
+function toggleAnswer(button, id) {
+  const form = button.closest('form');
+  const status = form.querySelector('[data-rank-status]');
+  const index = selection.indexOf(id);
+  if (index >= 0) selection.splice(index, 1);
+  else if (selection.length < maxChoices) selection.push(id);
+  else {
+    status.textContent = 'Уже выбрано три ответа. Нажми на выбранный вариант, чтобы его убрать.';
+    return;
+  }
+
+  for (const option of form.querySelectorAll('[data-choice]')) {
+    const priority = selection.indexOf(option.dataset.choice) + 1;
+    option.setAttribute('aria-pressed', String(Boolean(priority)));
+    if (priority) option.setAttribute('aria-description', `Приоритет ${priority}`);
+    else option.removeAttribute('aria-description');
+    option.querySelector('.rank-number').textContent = priority || '';
+  }
+  status.textContent = selection.length ? `Выбрано: ${selection.length} из ${maxChoices}.` : '';
+  form.querySelector('[type=submit]').disabled = !selection.length;
 }
 function recordAnswer(answer) {
   if (!session || session.result || !validBaseAnswer(session.group,session.cursor,answer)) return;
@@ -313,7 +337,8 @@ document.addEventListener('error',event=>{
 document.addEventListener('click',async event=>{
   const target = event.target.closest('button,a[data-nav],a[data-archetype]');
   if (!target || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-  const {nav:page,action,archetype,product,category:filter} = target.dataset;
+  const {nav:page,action,archetype,product,category:filter,choice} = target.dataset;
+  if (choice && current==='quiz' && !busy) return toggleAnswer(target,choice);
   if (page || archetype) {
     event.preventDefault();
     move(archetype?'result':page,{id:archetype});
@@ -380,7 +405,6 @@ document.addEventListener('click',async event=>{
   }
 });
 document.addEventListener('change',event=>{
-  if (event.target.name==='answer') document.querySelector('#question [type=submit]').disabled=false;
   if (event.target.id==='analytics') {
     setConsent(event.target.checked);
     if (event.target.checked) track('landing_view');
@@ -389,7 +413,7 @@ document.addEventListener('change',event=>{
 document.addEventListener('submit',event=>{
   if (event.target.id!=='question' || busy) return;
   event.preventDefault();
-  recordAnswer(new FormData(event.target).get('answer'));
+  recordAnswer(selection.slice());
 });
 window.addEventListener('popstate',()=>move(getRoute(),{push:false,id:routeParams().get('id')}));
 render(false);
