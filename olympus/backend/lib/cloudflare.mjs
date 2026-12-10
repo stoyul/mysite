@@ -50,6 +50,8 @@ export class OlympusContacts extends DurableObject {
   constructor(ctx,env) {
     super(ctx,env);
     const storage=ctx.storage;
+    this.storage=storage;
+    this.registrationNextTry=0;
     const db={
       exec(statement) { storage.sql.exec(statement); },
       prepare(statement) {
@@ -75,8 +77,22 @@ export class OlympusContacts extends DurableObject {
     this.api=createApi(store,settings);
     this.settings=settings;
   }
+  async ensureTelegramWebhook() {
+    const {bot,website}=this.settings;
+    if (!bot || Date.now()<this.registrationNextTry) return;
+    this.registrationNextTry=Date.now()+60_000;
+    try {
+      await registerTelegramWebhook(bot,website,this.storage);
+    } catch (error) {
+      const expected=/^(?:Telegram (?:getMe|getWebhookInfo|setWebhook) failed|Olympus token belongs to a different Telegram bot|Olympus Telegram bot already uses a different webhook|Telegram did not confirm the Olympus webhook)$/;
+      console.error('Olympus Telegram webhook registration:',expected.test(error?.message)?error.message:'runtime or network error');
+    }
+  }
   async fetch(request) {
     const pathname=new URL(request.url).pathname.slice('/olympus'.length);
+    if (pathname==='/api/config' && request.method==='GET') {
+      this.ctx.waitUntil(this.ensureTelegramWebhook());
+    }
     const chunks=request.body ?? [];
     const req={
       method:request.method,
@@ -100,14 +116,7 @@ export class OlympusContacts extends DurableObject {
     }
   }
   async maintain() {
-    const {bot,website}=this.settings;
-    if (bot) {
-      try {
-        await registerTelegramWebhook(bot,website,this.ctx.storage);
-      } catch {
-        console.error('Olympus Telegram webhook registration failed');
-      }
-    }
+    await this.ensureTelegramWebhook();
     await this.api.maintain();
   }
 }
