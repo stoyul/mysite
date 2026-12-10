@@ -66,9 +66,9 @@ export function createTelegram(bot,store,website,transport=fetch,productLinks={}
   async function sendUsers(id,page) {
     const {total,pages,current,users}=store.contacts(page,10);
     const lines=users.map(user=>{
-      const stage=user.completed?'тест пройден':user.started?'тест начат':user.opened?'открыл тест':'зарегистрирован';
-      const status=user.blocked?'бот заблокирован':user.stopped?'сообщения отключены':'бот доступен';
-      const channel=['без подписки на канал','подписан на канал','вышел из канала'][user.subscribed] ?? 'подписка неизвестна';
+      const stage=user.completed?'✅ тест пройден':user.started?'тест начат':user.opened?'открыл тест':'зарегистрирован';
+      const status=user.blocked?'❌ бот заблокирован':user.stopped?'сообщения отключены':'бот доступен';
+      const channel=['без подписки на канал','подписан на канал','вышел из канала'][user.subscribed] ?? 'подписка на канал не проверена';
       const archetype=byId[user.archetype]?.name;
       const date=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Berlin'}).format(user.registered);
       return `${user.name || 'Без имени'}${user.username?' @'+user.username:''} · ID ${user.id}\n${date} · ${stage}${archetype?' ('+archetype+')':''} · ${status} · ${channel}`;
