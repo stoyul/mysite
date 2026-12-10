@@ -50,6 +50,12 @@ export function createStore(db,transactionSync) {
       stopped INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0,
       subscribed INTEGER, archetype TEXT, matches TEXT, attempt TEXT, delivery TEXT, next_try INTEGER
     );
+    CREATE TABLE IF NOT EXISTS contact_result_history (
+      sequence INTEGER PRIMARY KEY, contact TEXT NOT NULL, attempt TEXT,
+      archetype TEXT, matches TEXT NOT NULL,
+      UNIQUE (contact, attempt)
+    );
+    CREATE INDEX IF NOT EXISTS contact_result_history_recent ON contact_result_history(contact, sequence DESC);
     CREATE TABLE IF NOT EXISTS completed_attempts (
       contact TEXT NOT NULL, attempt TEXT NOT NULL, at INTEGER NOT NULL,
       PRIMARY KEY (contact, attempt)
@@ -73,17 +79,30 @@ export function createStore(db,transactionSync) {
       if (stage==='opened') sql('UPDATE contacts SET opened=COALESCE(opened,?) WHERE id=?',now,id);
       if (stage==='started') sql('UPDATE contacts SET opened=COALESCE(opened,?),started=COALESCE(started,?) WHERE id=?',now,now,id);
     },
-    contactCompleted(id,archetype,attempt=null,matches=[]) {
+    contactCompleted(id,archetype,attempt=null,matches=[],websiteResult=null) {
       const now=Date.now();
-      if (!attempt) {
-        sql('UPDATE contacts SET completed=COALESCE(completed,?),archetype=? WHERE id=? AND attempt IS NULL',now,archetype,id);
-        return;
-      }
+      const historyAttempt=attempt ?? (websiteResult ? 'web:'+websiteResult : null);
+      const outcome=archetype || null;
+      const candidates=JSON.stringify(matches);
       transactionSync(()=>{
-        if (sql('INSERT OR IGNORE INTO completed_attempts VALUES(?,?,?)',id,attempt,now).changes) {
+        const contact=get('SELECT completed,archetype,matches,attempt FROM contacts WHERE id=?',id);
+        if (!contact) return;
+        if (historyAttempt && !sql('INSERT OR IGNORE INTO completed_attempts VALUES(?,?,?)',id,historyAttempt,now).changes) return;
+        if (contact.completed!==null && !get('SELECT 1 FROM contact_result_history WHERE contact=? LIMIT 1',id)) {
+          sql('INSERT INTO contact_result_history(contact,attempt,archetype,matches) VALUES(?,?,?,?)',
+            id,contact.attempt,contact.archetype || null,contact.matches ?? '[]');
+        }
+        if (!sql('INSERT OR IGNORE INTO contact_result_history(contact,attempt,archetype,matches) VALUES(?,?,?,?)',
+          id,historyAttempt,outcome,candidates).changes) return;
+        sql(`DELETE FROM contact_result_history WHERE contact=? AND sequence NOT IN (
+          SELECT sequence FROM contact_result_history WHERE contact=? ORDER BY sequence DESC LIMIT 3
+        )`,id,id);
+        if (attempt) {
           sql(`UPDATE contacts SET opened=COALESCE(opened,?),started=COALESCE(started,?),
             completed=?,archetype=?,matches=?,attempt=?,delivery='pending',next_try=? WHERE id=?`,
-          now,now,now,archetype,JSON.stringify(matches),attempt,now,id);
+          now,now,now,outcome,candidates,attempt,now,id);
+        } else {
+          sql('UPDATE contacts SET completed=COALESCE(completed,?),archetype=? WHERE id=? AND attempt IS NULL',now,outcome,id);
         }
       });
     },
@@ -100,11 +119,21 @@ export function createStore(db,transactionSync) {
         WHEN ? OR subscribed IN (1,2) THEN 2 ELSE 0 END WHERE id=?`,
       Number(subscribed),Number(wasSubscribed),id);
     },
+    saveInitialSubscription(id,subscribed) {
+      sql('UPDATE contacts SET subscribed=? WHERE id=? AND subscribed IS NULL',Number(subscribed),id);
+      return get('SELECT subscribed FROM contacts WHERE id=?',id)?.subscribed ?? null;
+    },
     contacts(page,size) {
       const total=get('SELECT COUNT(*) AS count FROM contacts').count;
       const pages=Math.max(1,Math.ceil(total/size));
       const current=Math.min(page,pages);
       const users=db.prepare('SELECT * FROM contacts ORDER BY registered DESC,id DESC LIMIT ? OFFSET ?').all(size,(current-1)*size);
+      const recent=db.prepare('SELECT archetype FROM contact_result_history WHERE contact=? ORDER BY sequence DESC LIMIT 3');
+      for (const user of users) {
+        const attempts=recent.all(user.id);
+        user.resultHistory=attempts.length ? attempts.reverse().map(row=>row.archetype)
+          : user.completed!==null ? [user.archetype] : [];
+      }
       return {total,pages,current,users};
     },
     result(id, analytics, source) {
@@ -153,6 +182,7 @@ export function createStore(db,transactionSync) {
     optOut(id) { sql('UPDATE chats SET opted=0, due=NULL, updated=? WHERE id=?',Date.now(),id); },
     erase(id) {
       sql('DELETE FROM completed_attempts WHERE contact=?',id);
+      sql('DELETE FROM contact_result_history WHERE contact=?',id);
       sql('DELETE FROM contacts WHERE id=?',id);
       sql('DELETE FROM guide_access WHERE chat=?',id);
       sql('DELETE FROM chats WHERE id=?',id);

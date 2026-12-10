@@ -81,19 +81,47 @@ export function createTelegram(bot,store,website,transport=fetch,productLinks={}
     }
   }
   const isOwner=(id,from)=>id===bot.ownerId && String(from?.id)===id;
+  let channelAccess;
+  async function canCheckChannelMembership() {
+    if (channelAccess?.until>Date.now()) return channelAccess.check;
+    const check=(async()=>{
+      const profile=await call('getMe',{});
+      if (!Number.isSafeInteger(profile?.id)) return null;
+      try {
+        const member=await call('getChatMember',{chat_id:bot.chat,user_id:profile.id});
+        return ['administrator','creator'].includes(member?.status);
+      } catch (error) {
+        if (error.code===400 || error.code===403) return false;
+        throw error;
+      }
+    })().catch(()=>null);
+    channelAccess={until:Date.now()+60_000,check};
+    return check;
+  }
   async function sendUsers(id,page) {
     const {total,pages,current,users}=store.contacts(page,10);
+    const unverified=users.filter(user=>user.subscribed===null);
+    const canCheck=unverified.length ? await canCheckChannelMembership() : null;
+    if (canCheck) {
+      await Promise.allSettled(unverified.map(async user=>{
+        const member=await call('getChatMember',{chat_id:bot.chat,user_id:Number(user.id)});
+        if (member?.status) user.subscribed=store.saveInitialSubscription(user.id,activeMember(member));
+      }));
+    }
     const lines=users.map(user=>{
       const stage=user.completed?'✅ тест пройден':user.started?'тест начат':user.opened?'открыл тест':'зарегистрирован';
       const status=user.blocked?'❌ бот заблокирован':user.stopped?'сообщения отключены':'бот доступен';
       const channel=['без подписки на канал','подписан на канал','вышел из канала'][user.subscribed] ?? 'подписка на канал не проверена';
-      const archetype=byId[user.archetype]?.name;
+      const results=user.resultHistory.map(archetype=>byId[archetype]?.name ?? 'без ведущего образа');
+      const latest=results.at(-1);
+      const history=results.length>1 ? '\nПопытки от ранней к новой: '+results.join(' → ') : '';
       const date=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Berlin'}).format(user.registered);
-      return `${user.name || 'Без имени'}${user.username?' @'+user.username:''} · ID ${user.id}\n${date} · ${stage}${archetype?' ('+archetype+')':''} · ${status} · ${channel}`;
+      return `${user.name || 'Без имени'}${user.username?' @'+user.username:''} · ID ${user.id}\n${date} · ${stage}${latest?' ('+latest+')':''} · ${status} · ${channel}${history}`;
     });
     const buttons=[];
     if (current>1) buttons.push({text:'‹ Назад',callback_data:'users:'+String(current-1)});
     if (current<pages) buttons.push({text:'Дальше ›',callback_data:'users:'+String(current+1)});
+    if (canCheck===false) lines.push('Для проверки подписки добавь бота в администраторы канала.');
     await send(id,[`Контакты · ${total} всего · ${current}/${pages}`,...lines].join('\n\n'),buttons);
   }
   async function deliverResult(id) {
@@ -212,15 +240,14 @@ export function createTelegram(bot,store,website,transport=fetch,productLinks={}
           if (param && /^[A-Za-z0-9_-]{32}$/.test(param)) {
             const result=store.claim(param,id);
             if (result) {
-              store.contactCompleted(id,result.archetype);
+              store.contactCompleted(id,result.archetype,null,[],result.hash);
               const current=store.chat(id);
               await verify(id,current);
               event(current,'bot_started');
             } else await send(id,'Ссылка на результат устарела. Здесь можно пройти тест и получить новый результат.',[launch]);
           } else {
-            const buttons=[launch];
+            const buttons=[launch,{text:'Перейти в Telegram-канал',url:bot.channel}];
             if (store.chat(id)) buttons.push({text:'Открыть ранее полученный разбор',callback_data:'verify'});
-            buttons.push(readingButtons[0]);
             await sendWelcome(id,buttons);
           }
         } else if (command==='/whoami' && String(message.from?.id)===id) {
