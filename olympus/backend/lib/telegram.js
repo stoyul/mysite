@@ -62,6 +62,24 @@ export function createTelegram(bot,store,website,transport=fetch,productLinks={}
     ...(bot.post?[{text:'Разбор в Telegram',url:bot.post}]:[]),
     {text:'Канал «Союзы Олимпа»',url:bot.channel},
   ];
+  const welcomePhoto=new URL('art/telegram-welcome.jpg',website).href;
+  const welcomeText=[
+    'Привет! Я Юлия Стоянова, автор книги «Союзы Олимпа». Я создала этот тест, чтобы через истории богов и богинь было проще узнать себя и понять, что для тебя особенно важно.',
+    'Нажми «Пройти тест». Он откроется прямо в Telegram. Выбирай ответы, которые больше похожи на тебя в обычной жизни.',
+    'В конце я пришлю сюда твой результат и ссылку на разбор, чтобы к нему можно было вернуться.',
+    'Тест бесплатный. Бот сохраняет твой Telegram-контакт, этап и результат. /delete удаляет данные, /stop отключает дополнительные сообщения.',
+  ].join('\n\n');
+  async function sendWelcome(id,buttons) {
+    try {
+      await call('sendPhoto',{
+        chat_id:id,photo:welcomePhoto,caption:welcomeText,
+        reply_markup:{inline_keyboard:buttons.map(button=>[button])},
+      });
+    } catch (error) {
+      if (error.code!==400) throw error;
+      await send(id,welcomeText,buttons);
+    }
+  }
   const isOwner=(id,from)=>id===bot.ownerId && String(from?.id)===id;
   async function sendUsers(id,page) {
     const {total,pages,current,users}=store.contacts(page,10);
@@ -200,9 +218,10 @@ export function createTelegram(bot,store,website,transport=fetch,productLinks={}
               event(current,'bot_started');
             } else await send(id,'Ссылка на результат устарела. Здесь можно пройти тест и получить новый результат.',[launch]);
           } else {
-            const buttons=store.chat(id)?[launch,{text:'Открыть ранее полученный разбор',callback_data:'verify'}]:[launch];
-            await send(id,'Открой свой внутренний Олимп. Пройди тест, и я пришлю результат сюда. Бот сохраняет твой Telegram-контакт, этап прохождения и результат. /stop отключает дополнительные сообщения, /delete удаляет данные.',
-              [...buttons,...readingButtons]);
+            const buttons=[launch];
+            if (store.chat(id)) buttons.push({text:'Открыть ранее полученный разбор',callback_data:'verify'});
+            buttons.push(readingButtons[0]);
+            await sendWelcome(id,buttons);
           }
         } else if (command==='/whoami' && String(message.from?.id)===id) {
           await send(id,`Твой Telegram ID: ${id}`);
