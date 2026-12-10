@@ -28,6 +28,10 @@ let demo = Object.hasOwn(byId,params.get('id')) ? params.get('id') : null;
 let config = {telegram:false, channelUrl, telegramPostUrl, productLinks:{}, legal:{}};
 let guideData = null;
 let guideStatus = '';
+let miniAppActive = false;
+let deliveryStatus = '';
+let deliveryAttempt = '';
+let sendingResult = false;
 const guideAccess = new URLSearchParams(location.hash.slice(1)).get('access');
 const configured = staticMode ? Promise.resolve() : fetch('./api/config').then(r=>r.json()).then(value=>Object.assign(config,value)).catch(()=>{});
 
@@ -59,6 +63,7 @@ function render(focus=true) {
   const screens = {home,profile,quiz,shop,privacy,impressum,gallery,result,guide};
   app.innerHTML = screens[current]();
   syncMiniAppBack();
+  if (current==='result' && miniAppActive && session?.result && !demo) void sendMiniAppResult();
   if (focus) {
     window.scrollTo(0,0);
     const heading = app.querySelector('h1');
@@ -77,6 +82,7 @@ function home() {
       <p class="subtitle">Почему одни люди стремятся к любви, другие к свободе, третьи к признанию, а четвертые мечтают о тишине и покое?</p>
       <p class="intro">За нашими желаниями, решениями и поступками стоят разные потребности. Открой свой внутренний Олимп и узнай, какие из них особенно важны для тебя.</p>
       ${btn(session?'Продолжить знакомство':'Открыть свой Олимп','begin')}
+      ${config.botUrl && !miniAppActive ? `<a class="outline" href="${esc(config.botUrl)}">Пройти в Telegram</a>` : ''}
       ${session?btn('Начать заново','restart','back'):''}
       <p class="price-note"><small>Бесплатно · 7 вопросов и до 3 уточнений</small></p>
       <p class="privacy-note">Короткий результат доступен на сайте. Разбор всех образов можно найти в канале проекта в Telegram.</p>
@@ -147,8 +153,8 @@ function result() {
     ${others.length && !demo ? `${scoring.clear?'<h2>Еще откликнулись</h2>':''}<ul class="result-list">${others.map(a=>`<li><strong>${a.name}</strong> · ${a.need}</li>`).join('')}</ul>`:''}
     ${needs.length ? `<p class="muted">Сейчас тебе особенно важно: <strong>${needs.join(' · ')}</strong>.</p>`:''}
     <p class="muted">Результат приблизительный. В отношениях, в работе и наедине с собой могут проявляться разные архетипы. Чтобы понять, какой у тебя ведущий, сравни описания и понаблюдай, какие мотивы повторяются в твоей жизни.</p>
-    <div class="actions">${hostedPreview && telegramPostUrl ? `<a class="cta" href="${esc(telegramPostUrl)}">Читать разбор архетипов в Telegram</a>` : btn('Читать разбор архетипов в Telegram','telegram')}${nav('Другие продукты проекта','shop')}</div>
-    <p><small>Перейди в Telegram за ссылкой на разбор.</small></p>
+    <div class="actions">${!standalone && telegramPostUrl ? `<a class="cta" href="${esc(telegramPostUrl)}">Читать разбор архетипов в Telegram</a>` : btn('Читать разбор архетипов в Telegram','telegram')}${nav('Другие продукты проекта','shop')}</div>
+    ${miniAppActive && !demo ? `<p role="status" id="bot-delivery">${deliveryStatus}</p>${btn('Проверить отправку в чат','retry-bot','outline')}` : '<p><small>Перейди в Telegram за ссылкой на разбор.</small></p>'}
   </div></section>`;
 }
 function guide() {
@@ -197,7 +203,7 @@ function shop() {
 function privacy() {
   return `<section class="frame narrow legal enter"><h1>Конфиденциальность</h1>
     <p>Ответы, заметки и прогресс хранятся в этом браузере. Когда бот подключен, по кнопке получения материала сервер получает идентификатор ведущего образа и создает ссылку сроком на семь дней. Отдельные ответы в Telegram и рекламные системы не отправляются.</p>
-    <p>При запуске подключенного бота Telegram передает ему идентификатор чата. Бот проверяет подписку на канал, чтобы выдать материал. Обучающие сообщения включаются по отдельному согласию. Отключить их можно командой /stop.</p>
+    <p>При запуске бота сохраняются имя, имя пользователя Telegram, если оно задано, и идентификатор чата. При прохождении в Telegram бот сохраняет этапы и краткий результат, чтобы отправить его в чат. Дополнительные сообщения можно отключить командой /stop, а контакт и результат удалить командой /delete.</p>
     <p>Аналитика выключена по умолчанию. Если включить ее, сайт будет записывать этапы прохождения и метки рекламной ссылки. Ответы и названия личных результатов в события не включаются.</p>
     ${staticMode?'<p>В этой версии ответы хранятся в браузере, аналитика отключена.</p>':`<label class="consent"><input id="analytics" type="checkbox" ${hasConsent()?'checked':''}> Разрешаю отправлять события использования и метки источника для статистики проекта.</label>`}
     ${btn('Удалить прогресс из браузера','clear','outline')} <span id="privacy-status" role="status"></span>
@@ -223,6 +229,7 @@ function dialog(title,body) {
 function reveal() {
   session.result = true;
   saveSession(session);
+  void sendMiniAppResult();
   track('test_completed',{count:baseCount+session.extras.length});
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return showResult();
   busy = true;
@@ -234,6 +241,40 @@ function reveal() {
 function showResult() {
   track('result_viewed');
   move('result');
+}
+async function miniAppEvent(stage,fields={}) {
+  if (!miniAppActive) return null;
+  try {
+    const response=await fetch('./api/miniapp',{
+      method:'POST',headers:{'Content-Type':'application/json'},keepalive:true,
+      body:JSON.stringify({stage,initData:window.Telegram.WebApp.initData,...fields}),
+    });
+    return response.ok ? await response.json() : null;
+  } catch { return null; }
+}
+async function sendMiniAppResult(retry=false) {
+  if (!miniAppActive || !session?.result || demo || sendingResult) return;
+  if (!session.botAttempt) {
+    session.botAttempt=crypto.randomUUID();
+    saveSession(session);
+  }
+  const attempt=session.botAttempt;
+  if (!retry && attempt===deliveryAttempt) return;
+  deliveryAttempt=attempt;
+  sendingResult=true;
+  const archetype=resultId();
+  const matches=cut().leaders.filter(id=>id!==archetype);
+  const outcome=await miniAppEvent('completed',{archetype,attempt,matches});
+  sendingResult=false;
+  if (attempt!==session?.botAttempt) {
+    if (current==='result') void sendMiniAppResult();
+    return;
+  }
+  deliveryStatus=outcome?.delivery==='sent'?'Результат отправлен в чат с ботом.'
+    :outcome?.delivery==='pending'?'Бот отправит результат, как только Telegram примет сообщение.'
+    :'Результат доступен здесь. Чтобы проверить отправку, нажми кнопку ниже.';
+  const status=document.querySelector('#bot-delivery');
+  if (status) status.textContent=deliveryStatus;
 }
 function update() { saveSession(session); render(); }
 async function openReport() {
@@ -317,6 +358,7 @@ document.addEventListener('click',async event=>{
   if (!action || busy) return;
   if (action==='begin') {
     if (!session) track('test_started');
+    void miniAppEvent('started');
     move(session?.result?'result':session?'quiz':'profile');
     return;
   }
@@ -324,6 +366,8 @@ document.addEventListener('click',async event=>{
     session=null;
     saveSession(null);
     track('test_started');
+    deliveryStatus='';
+    void miniAppEvent('started');
     return move('profile');
   }
   if (action.startsWith('profile-')) {
@@ -351,6 +395,7 @@ document.addEventListener('click',async event=>{
     await configured;
     return openReport();
   }
+  if (action==='retry-bot') return sendMiniAppResult(true);
   if (action==='demo-start') return dialog('Канал «Союзы Олимпа»',`<p>В живом боте здесь открывается канал проекта. Деморежим имитирует успешную подписку.</p>${btn('Проверить подписку в демо','demo-verify')}`);
   if (action==='demo-verify') {
     guideData=archetypes;
@@ -386,6 +431,8 @@ document.addEventListener('submit',event=>{
     session.extras.splice(extraIndex,session.extras.length-extraIndex,answer);
   }
   delete session.result;
+  delete session.botAttempt;
+  deliveryStatus='';
   track('question_answered',{number:typeof step==='number'?step+1:baseCount+extraIndex+1});
   session.cursor++;
   if (session.cursor>=stages.length) {
@@ -397,6 +444,12 @@ document.addEventListener('submit',event=>{
 window.addEventListener('popstate',()=>move(getRoute(),{push:false,id:routeParams().get('id')}));
 render(false);
 if (!standalone) initMiniApp({
+  onReady:()=>{
+    if (staticMode || miniAppActive) return;
+    miniAppActive=true;
+    void miniAppEvent('opened');
+    render(false);
+  },
   canGoBack:()=>current!=='home',
   goBack:()=>{
     const details=document.querySelector('#detail');
@@ -408,6 +461,6 @@ if (!standalone) initMiniApp({
     move(demo?'gallery':'home');
   },
 });
-configured.then(()=>{if (['privacy','impressum','shop'].includes(current)) render(false)});
+configured.then(()=>{if (['home','privacy','impressum','shop'].includes(current)) render(false)});
 if (!staticMode && current==='guide' && guideAccess) loadGuide();
 if (current==='home') track('landing_view');

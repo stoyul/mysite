@@ -1,6 +1,6 @@
 let synchronise = () => {};
 
-export function initMiniApp({canGoBack,goBack}) {
+export function initMiniApp({canGoBack,goBack,onReady}) {
   function connect() {
     const webApp = window.Telegram?.WebApp;
     if (!webApp?.initData) return false;
@@ -15,6 +15,7 @@ export function initMiniApp({canGoBack,goBack}) {
     synchronise();
     webApp.ready?.();
     webApp.expand?.();
+    onReady?.();
     return true;
   }
   if (!connect() && typeof window.addEventListener === 'function') {

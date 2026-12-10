@@ -2,10 +2,12 @@ name = "mysite"
 main = "time-for-us/backend/worker.mjs"
 compatibility_date = "2026-10-07"
 
+compatibility_flags = ["nodejs_compat"]
+
 [assets]
 directory = "./"
 binding = "ASSETS"
-run_worker_first = ["/advent", "/advent/*", "/shadow-transformation", "/shadow-transformation/*", "/for-mama/api/*", "/telegram/webhook", "/time-for-us", "/time-for-us/*", "/moon/api/push/*", "/moon/api/telegram/*"]
+run_worker_first = ["/olympus/api/*", "/advent", "/advent/*", "/shadow-transformation", "/shadow-transformation/*", "/for-mama/api/*", "/telegram/webhook", "/time-for-us", "/time-for-us/*", "/moon/api/push/*", "/moon/api/telegram/*"]
 
 [triggers]
 crons = ["* * * * *"]
@@ -19,3 +21,11 @@ migrations_dir = "mama-backend/migrations"
 [observability]
 enabled = true
 
+
+[[durable_objects.bindings]]
+name = "OLYMPUS_CONTACTS"
+class_name = "OlympusContacts"
+
+[[migrations]]
+tag = "olympus-contacts-v1"
+new_sqlite_classes = ["OlympusContacts"]

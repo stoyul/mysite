@@ -1,3 +1,5 @@
+import {olympusContacts} from '../../olympus/backend/lib/cloudflare.mjs';
+export {OlympusContacts} from '../../olympus/backend/lib/cloudflare.mjs';
 import {handleAdvent,scheduledAdvent} from '../../advent/backend/worker.mjs';
 import { handleMoonTelegram, scheduledMoonTelegram } from '../../moon-backend/telegram.mjs';
 import { handleMoonPush, scheduledMoonPush } from '../../moon-backend/notifications.mjs';
@@ -75,12 +77,13 @@ export async function handleTimeForUs(request,env){
 export default {
   fetch(request,env,ctx){
     const path=new URL(request.url).pathname;
+    if(path.startsWith('/olympus/api/'))return olympusContacts(env).fetch(request).catch(()=>json({ok:false},503));
     if(path==='/advent'||path.startsWith('/advent/'))return handleAdvent(request,env);
     if(path.startsWith('/moon/api/telegram/'))return handleMoonTelegram(request,env).catch(()=>json({error:'Telegram временно недоступен.'},503));
     if(path.startsWith('/moon/api/push/'))return handleMoonPush(request,env).catch(()=>json({error:'Напоминания временно недоступны.'},503));
     if(path==='/time-for-us'||path.startsWith(root))return handleTimeForUs(request,env).catch(()=>json({error:'Вход временно недоступен. Попробуйте позже.'},503));
     return existingSite.fetch(request,env,ctx);
   },
-  scheduled(event,env,ctx){ctx.waitUntil(Promise.allSettled([Promise.resolve().then(()=>existingSite.scheduled?.(event,env,ctx)),scheduledMoonPush(env),scheduledMoonTelegram(env),scheduledAdvent(env)]));}
+  scheduled(event,env,ctx){ctx.waitUntil(Promise.allSettled([Promise.resolve().then(()=>existingSite.scheduled?.(event,env,ctx)),scheduledMoonPush(env),scheduledMoonTelegram(env),scheduledAdvent(env),env.OLYMPUS_TELEGRAM_TOKEN && olympusContacts(env).maintain()]));}
 };
 
