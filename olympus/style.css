@@ -26,7 +26,7 @@ dialog{max-height:min(88svh,780px);overflow:auto}.dialog-close{font-size:1.65rem
 .hero h1,.result h1{font-weight:500}.hero h1 em{font-style:normal;font-weight:500}.brand{font-weight:600}
 .hero .eyebrow:before{content:"";display:inline-block;width:1.5rem;height:1px;background:var(--metal);vertical-align:middle;margin-inline-end:.65rem}
 .hero .subtitle{color:var(--ivory);max-width:41ch}.hero .author strong{font-weight:600}
-.question h1{font-weight:500}.result .facts dt{font-weight:700}
+.question h1{font-weight:500;color:var(--light)}.result .facts dt{font-weight:700}
 
 .telegram-mini-app body{min-height:var(--tg-viewport-stable-height,100svh)}
 .telegram-mini-app .masthead{padding-top:calc(.7rem + var(--tg-content-safe-area-inset-top,0px))}
@@ -39,10 +39,3 @@ dialog{max-height:min(88svh,780px);overflow:auto}.dialog-close{font-size:1.65rem
 .guide-card summary small { display: block; margin-top: .35rem; }
 .guide-card .facts { margin-top: 1rem; }
 
-.ranked-choice { width: 100%; text-align: left; }
-.ranked-choice[aria-pressed="true"] { border-color: var(--gold); background: rgba(209,171,101,.15); }
-.rank-number { display: grid; place-items: center; flex: 0 0 1.65rem; min-height: 1.65rem; border: 1px solid currentColor; border-radius: 50%; font-weight: 700; }
-.rank-status { min-height: 1.5em; margin: .55rem 0; }
-.answer-note { margin: .75rem 0; }
-.answer-note summary { cursor: pointer; }
-.answer-note textarea { display: block; width: 100%; margin-top: .5rem; padding: .65rem; border: 1px solid currentColor; border-radius: .5rem; color: inherit; background: transparent; font: inherit; }

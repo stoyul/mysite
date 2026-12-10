@@ -1,12 +1,11 @@
 import { initMiniApp, syncMiniAppBack } from './miniapp.js';
 import { productDestination } from './payments.js';
-import { archetypes, byId } from './archetypes.js';
-import { groups, baseCount, maxExtra, maxChoices, unsure, answerOrder, contextLabels, baseQuestion, evaluate } from './quiz.js';
+import { archetypes, byId } from './archetypes.js?v=20261210-7';
+import { groups, baseCount, unsure, contextLabels, baseQuestion, validBaseAnswer, evaluate } from './quiz.js?v=20261210-7';
 import { products, channelUrl, telegramPostUrl } from './content.js';
-import { loadSession, saveSession, setConsent, hasConsent, attribution, track } from './session.js';
+import { loadSession, saveSession, setConsent, hasConsent, attribution, track } from './session.js?v=20261210-7';
 
 const app = document.querySelector('#app');
-const stages = Array.from({length:baseCount},(_,index)=>index);
 const routes = new Set(['home','profile','quiz','shop','privacy','impressum','gallery','result','guide']);
 const standalone = document.documentElement.hasAttribute('data-offline') || location.protocol === 'file:';
 const hostedPreview = document.documentElement.hasAttribute('data-hosted-preview');
@@ -17,13 +16,12 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<'
 const btn = (label,action,kind='cta') => `<button class="${kind}" type="button" data-action="${action}">${label}</button>`;
 const art = (src,alt='') => `<div class="art${src?'':' missing'}">${src?`<img src="${esc(src)}" alt="${esc(alt)}">`:''}</div>`;
 const nav = (label,view,kind='outline') => `<a class="${kind}" href="?view=${view}" data-nav="${view}">${label}</a>`;
-const cut = () => evaluate(session.group,session.base,session.extras);
+const cut = () => evaluate(session.group,session.base);
 let session = loadSession();
 let current = getRoute();
 let category = 'guides';
 let animation = 0;
 let busy = false;
-let selection = [];
 let demo = Object.hasOwn(byId,params.get('id')) ? params.get('id') : null;
 let config = {telegram:false, channelUrl, telegramPostUrl, productLinks:{}, legal:{}};
 let guideData = null;
@@ -84,7 +82,7 @@ function home() {
       ${btn(session?'Продолжить знакомство':'Открыть свой Олимп','begin')}
       ${config.botUrl && !miniAppActive ? `<a class="outline" href="${esc(config.botUrl)}">Пройти в Telegram</a>` : ''}
       ${session?btn('Начать заново','restart','back'):''}
-      <p class="price-note"><small>Бесплатно · 7 вопросов и до 3 уточнений</small></p>
+      <p class="price-note"><small>Бесплатно · 7 вопросов</small></p>
       <p class="privacy-note">Короткий результат доступен на сайте. Разбор всех образов можно найти в канале проекта в Telegram.</p>
       <div class="author"><strong>Юлия Стоянова</strong><small>Магистр психологии, автор книги и создатель проекта «Союзы Олимпа».</small></div>
     </div>
@@ -100,34 +98,35 @@ function profile() {
 }
 function quiz() {
   if (!session) return profile();
-  const step = stages[session.cursor];
-  const extraIndex = session.cursor-stages.length;
-  const scoring = extraIndex >= 0 ? evaluate(session.group,session.base,session.extras.slice(0,extraIndex)) : null;
-  if (extraIndex>=0 && !scoring?.question) return result();
-  const q = scoring?.question ?? baseQuestion(session.group,step);
-  const chosen = step===undefined ? session.extras[extraIndex] : session.base[step];
-  selection=answerOrder(chosen).slice();
-  const note=session.notes?.[session.cursor] ?? '';
-  const label = step===undefined ? `Уточнение ${extraIndex+1} из ${maxExtra}` : `Вопрос ${step+1} из ${baseCount}`;
+  if (session.result) return result();
+  const step = session.cursor;
+  const q = baseQuestion(session.group,step);
+  const chosen = session.base[step];
   return `<section class="frame narrow question enter">
-    <div class="progress-row">${btn('Назад','back','back')}<small>${label}</small></div>
-    <div class="track" role="progressbar" aria-label="Основные вопросы" aria-valuemax="${baseCount}" aria-valuenow="${step??baseCount}"><i style="width:${((step??baseCount)/baseCount)*100}%"></i></div>
+    <div class="progress-row">${btn('Назад','back','back')}<small>Вопрос ${step+1} из ${baseCount}</small></div>
+    <div class="track" role="progressbar" aria-label="Вопросы" aria-valuemin="1" aria-valuemax="${baseCount}" aria-valuenow="${step+1}"><i style="width:${((step+1)/baseCount)*100}%"></i></div>
     <h1 id="question-title">${q.title}</h1>
-    <p class="muted" id="answer-help">${scoring?'Выбери один вариант или посмотри результат без уточнения.':'Выбери до трех ответов по важности. Начни с самого важного. Повторное нажатие убирает вариант.'}</p>
-    ${step===baseCount-1?'<p class="muted">Этот вопрос покажет, чего тебе сейчас не хватает.</p>':''}
-    <form id="question"><fieldset class="options" aria-labelledby="question-title" aria-describedby="answer-help">${q.options.map(o=>{
-      const priority=selection.indexOf(o.id)+1;
-      return scoring
-        ? `<label class="choice"><input type="radio" name="answer" value="${o.id}" ${priority?'checked':''} required><span>${o.text}</span></label>`
-        : `<button class="choice ranked-choice" type="button" data-choice="${o.id}" aria-pressed="${Boolean(priority)}"${priority && o.id!==unsure ? ` aria-label="Приоритет ${priority}, ${esc(o.text)}"` : ''}><span class="rank-number" aria-hidden="true">${o.id!==unsure && priority ? priority : ''}</span><span>${o.text}</span></button>`;
-    }).join('')}</fieldset>
-      ${scoring?'':'<p class="muted rank-status" data-rank-status role="status"></p>'}
-      <details class="answer-note" ${note?'open':''}><summary>Почему я так выбрала или выбрал? <small>По желанию</small></summary>
-        <textarea name="reason" aria-label="Почему подходит этот ответ" rows="2" maxlength="500" placeholder="Например, вспомни недавнюю ситуацию.">${esc(note)}</textarea>
-      </details>
-      <div class="actions"><button class="cta" type="submit" ${selection.length?'':'disabled'}>Далее</button>${scoring?btn('Посмотреть результат','skip','back'):''}</div>
+    <p class="muted" id="answer-help">Выбери один ответ, который чаще всего про тебя.</p>
+    <form id="question">
+      <fieldset class="options" aria-labelledby="question-title" aria-describedby="answer-help">
+        ${q.options.map(({id,text}) =>
+          `<label class="choice"><input type="radio" name="answer" value="${id}" ${chosen===id?'checked':''} required><span>${text}</span></label>`
+        ).join('')}
+      </fieldset>
+      <div class="actions">
+        <button class="cta" type="submit" ${!chosen || chosen===unsure?'disabled':''}>${step===baseCount-1?'Посмотреть результат':'Далее'}</button>
+        ${btn('Ни один ответ не подходит','skip','back')}
+      </div>
     </form>
   </section>`;
+}
+function recordAnswer(answer) {
+  if (!session || session.result || !validBaseAnswer(session.group,session.cursor,answer)) return;
+  session.base[session.cursor] = answer;
+  track('question_answered',{number:session.cursor+1});
+  session.cursor++;
+  if (session.cursor===baseCount) return reveal();
+  update();
 }
 function resultId() {
   const scoring=session?.result ? cut() : null;
@@ -140,19 +139,20 @@ function result() {
   const images = ids.map(id=>byId[id]);
   const first = images[0];
   const areas = scoring?.clear ? scoring.rank.find(item=>item.id===first.id).areas.map(area=>contextLabels[area]) : [];
-  const needs = scoring?.currentNeeds.map(id=>byId[id].need.toLowerCase()) ?? [];
+  const variants = (demo || scoring?.clear) ? first.variants?.map(id=>byId[id].name) : null;
   const others = scoring?.clear ? images.slice(1) : images;
   const title = demo || scoring?.clear ? first.name : images.length ? 'Какие образы откликнулись' : 'Пока без одного ведущего образа';
   return `<section class="frame editorial result enter">${art(first?.image ?? './art/hero.webp',first?.name)}<div>
     <p class="eyebrow">${demo?'Пример результата':scoring?.clear?'Вероятный ведущий архетип':'Твой результат'}</p>
     <h1 class="gold-text">${title}</h1>
     ${demo || scoring?.clear ? `<p class="lead">${first.summary}</p>`:
-      images.length ? '<p class="lead">Несколько образов повторились в твоих ответах. Начни с них, когда будешь читать описания.</p>':
+      images.length > 1 ? '<p class="lead">Эти образы оказались ближе всего по твоим ответам. Сравни их описания и посмотри, где чаще узнаешь себя.</p>':
+      images.length === 1 ? '<p class="lead">Этот образ откликнулся в твоих ответах. Прочитай его описание и посмотри, в каких ситуациях ты узнаешь себя.</p>':
       '<p class="lead">По этим ответам выделить ведущий архетип пока рано. Начни с описаний и посмотри, где узнаешь себя.</p>'}
-    ${areas.length ? `<p class="muted">Эта тема повторилась ${areas.join(', ')}.</p>`:''}
+    ${areas.length ? `<p class="muted">Этот мотив повторился ${new Intl.ListFormat('ru').format(areas)}.</p>`:''}
     ${others.length && !demo ? `${scoring.clear?'<h2>Еще откликнулись</h2>':''}<ul class="result-list">${others.map(a=>`<li><strong>${a.name}</strong> · ${a.need}</li>`).join('')}</ul>`:''}
-    ${needs.length ? `<p class="muted">Сейчас тебе особенно важно: <strong>${needs.join(' · ')}</strong>.</p>`:''}
-    <p class="muted">Результат приблизительный. В отношениях, в работе и наедине с собой могут проявляться разные архетипы. Чтобы понять, какой у тебя ведущий, сравни описания и понаблюдай, какие мотивы повторяются в твоей жизни.</p>
+    ${variants?.length ? `<p class="muted">В разборе можно сравнить два проявления этого архетипа: ${new Intl.ListFormat('ru').format(variants)}.</p>`:''}
+    <p class="muted">Результат приблизительный. В общении, в делах и наедине с собой могут проявляться разные архетипы. Чтобы понять, какой у тебя ведущий, сравни описания и понаблюдай, какие мотивы повторяются в твоей жизни.</p>
     <div class="actions">${!standalone && telegramPostUrl ? `<a class="cta" href="${esc(telegramPostUrl)}">Читать разбор архетипов в Telegram</a>` : btn('Читать разбор архетипов в Telegram','telegram')}${nav('Другие продукты проекта','shop')}</div>
     ${miniAppActive && !demo ? `<p role="status" id="bot-delivery">${deliveryStatus}</p>${btn('Проверить отправку в чат','retry-bot','outline')}` : '<p><small>Перейди в Telegram за ссылкой на разбор.</small></p>'}
   </div></section>`;
@@ -181,8 +181,11 @@ async function loadGuide() {
     guideData = data.archetypes;
     if (current==='guide') {
       render(false);
-      const featured = document.getElementById('guide-'+data.featured);
-      if (featured) featured.open=true;
+      const featured = byId[data.featured]?.variants ?? [data.featured];
+      for (const id of featured) {
+        const card = document.getElementById('guide-'+id);
+        if (card) card.open=true;
+      }
     }
   } catch {
     guideStatus = 'Ссылка истекла или недоступна. Запроси новую через Telegram.';
@@ -202,7 +205,7 @@ function shop() {
 }
 function privacy() {
   return `<section class="frame narrow legal enter"><h1>Конфиденциальность</h1>
-    <p>Ответы, заметки и прогресс хранятся в этом браузере. Когда бот подключен, по кнопке получения материала сервер получает идентификатор ведущего образа и создает ссылку сроком на семь дней. Отдельные ответы в Telegram и рекламные системы не отправляются.</p>
+    <p>Ответы и прогресс хранятся в этом браузере. Когда бот подключен, по кнопке получения материала сервер получает идентификатор ведущего образа и создает ссылку сроком на семь дней. Отдельные ответы в Telegram и рекламные системы не отправляются.</p>
     <p>При запуске бота сохраняются имя, имя пользователя Telegram, если оно задано, и идентификатор чата. При прохождении в Telegram бот сохраняет этапы и краткий результат, чтобы отправить его в чат. Дополнительные сообщения можно отключить командой /stop, а контакт и результат удалить командой /delete.</p>
     <p>Аналитика выключена по умолчанию. Если включить ее, сайт будет записывать этапы прохождения и метки рекламной ссылки. Ответы и названия личных результатов в события не включаются.</p>
     ${staticMode?'<p>В этой версии ответы хранятся в браузере, аналитика отключена.</p>':`<label class="consent"><input id="analytics" type="checkbox" ${hasConsent()?'checked':''}> Разрешаю отправлять события использования и метки источника для статистики проекта.</label>`}
@@ -230,7 +233,7 @@ function reveal() {
   session.result = true;
   saveSession(session);
   void sendMiniAppResult();
-  track('test_completed',{count:baseCount+session.extras.length});
+  track('test_completed',{count:baseCount});
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return showResult();
   busy = true;
   app.innerHTML = `<section class="opening result-opening"><img src="./art/hero.webp" alt=""><span aria-hidden="true">✧</span><h1>Твой внутренний Олимп раскрывается…</h1></section>`;
@@ -310,30 +313,7 @@ document.addEventListener('error',event=>{
 document.addEventListener('click',async event=>{
   const target = event.target.closest('button,a[data-nav],a[data-archetype]');
   if (!target || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-  const {nav:page,action,archetype,product,category:filter,choice} = target.dataset;
-  if (choice && current==='quiz' && !busy) {
-    const form=target.closest('form');
-    const status=form.querySelector('[data-rank-status]');
-    const index=selection.indexOf(choice);
-    if (index>=0) selection.splice(index,1);
-    else if (choice===unsure) selection=[choice];
-    else if (selection.length<maxChoices) selection=[...selection.filter(id=>id!==unsure),choice];
-    else {
-      status.textContent='Уже выбрано три ответа. Нажми на выбранный ответ, чтобы убрать его.';
-      return;
-    }
-    for (const option of form.querySelectorAll('[data-choice]')) {
-      const id=option.dataset.choice;
-      const priority=selection.indexOf(id)+1;
-      option.setAttribute('aria-pressed',String(Boolean(priority)));
-      option.querySelector('.rank-number').textContent=id!==unsure && priority ? priority : '';
-      option.setAttribute('aria-label',priority && id!==unsure
-        ? `Приоритет ${priority}: ${option.lastElementChild.textContent}` : option.lastElementChild.textContent);
-    }
-    status.textContent=selection.length ? `Выбрано: ${selection.length} из ${maxChoices}.` : '';
-    form.querySelector('[type=submit]').disabled=!selection.length;
-    return;
-  }
+  const {nav:page,action,archetype,product,category:filter} = target.dataset;
   if (page || archetype) {
     event.preventDefault();
     move(archetype?'result':page,{id:archetype});
@@ -372,7 +352,7 @@ document.addEventListener('click',async event=>{
   }
   if (action.startsWith('profile-')) {
     const group=action.slice(-1);
-    session={group,base:[],extras:[],cursor:0};
+    session={group,base:[],cursor:0};
     saveSession(session);
     track('profile_selected',{group});
     return move('quiz');
@@ -382,10 +362,7 @@ document.addEventListener('click',async event=>{
     session.cursor--;
     return update();
   }
-  if (action==='skip') {
-    session.extras = session.extras.slice(0,session.cursor-stages.length);
-    return reveal();
-  }
+  if (action==='skip') return recordAnswer(unsure);
   if (action==='clear') {
     session=null;
     saveSession(null);
@@ -412,34 +389,7 @@ document.addEventListener('change',event=>{
 document.addEventListener('submit',event=>{
   if (event.target.id!=='question' || busy) return;
   event.preventDefault();
-  const form=new FormData(event.target);
-  const step=stages[session.cursor];
-  const extraIndex=session.cursor-stages.length;
-  const answer=typeof step==='number' ? selection.slice() : form.get('answer');
-  if (typeof step==='number' ? !answer.length : !answer) return;
-  session.notes ??= {};
-  const input=form.get('reason');
-  const reason=typeof input==='string' ? input.trim().slice(0,500) : '';
-  if (reason) session.notes[session.cursor]=reason;
-  else delete session.notes[session.cursor];
-  if (typeof step==='number') {
-    if (JSON.stringify(answerOrder(session.base[step]))!==JSON.stringify(answer)) {
-      session.base.splice(step,1,answer);
-      session.extras=[];
-    }
-  } else {
-    session.extras.splice(extraIndex,session.extras.length-extraIndex,answer);
-  }
-  delete session.result;
-  delete session.botAttempt;
-  deliveryStatus='';
-  track('question_answered',{number:typeof step==='number'?step+1:baseCount+extraIndex+1});
-  session.cursor++;
-  if (session.cursor>=stages.length) {
-    const scoring=cut();
-    if (!scoring.question) return reveal();
-  }
-  update();
+  recordAnswer(new FormData(event.target).get('answer'));
 });
 window.addEventListener('popstate',()=>move(getRoute(),{push:false,id:routeParams().get('id')}));
 render(false);
