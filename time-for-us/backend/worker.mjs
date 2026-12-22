@@ -84,6 +84,6 @@ export default {
     if(path==='/time-for-us'||path.startsWith(root))return handleTimeForUs(request,env).catch(()=>json({error:'Вход временно недоступен. Попробуйте позже.'},503));
     return existingSite.fetch(request,env,ctx);
   },
-  scheduled(event,env,ctx){ctx.waitUntil(Promise.allSettled([Promise.resolve().then(()=>existingSite.scheduled?.(event,env,ctx)),scheduledMoonPush(env),scheduledMoonTelegram(env),scheduledAdvent(env),env.OLYMPUS_TELEGRAM_TOKEN && olympusContacts(env).maintain()]));}
+  scheduled(event,env,ctx){ctx.waitUntil(Promise.allSettled([Promise.resolve().then(()=>existingSite.scheduled?.(event,env,ctx)),scheduledMoonPush(env),scheduledMoonTelegram(env),scheduledAdvent(env),(env.OLYMPUS_TELEGRAM_TOKEN||env.CALENDAR_TELEGRAM_TOKEN) && olympusContacts(env).maintain()]));}
 };
 
