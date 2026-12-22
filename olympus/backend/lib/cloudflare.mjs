@@ -226,7 +226,7 @@ export class OlympusContacts extends DurableObject {
     const oldToken=env.OLYMPUS_TELEGRAM_TOKEN?.trim(),newToken=env.CALENDAR_TELEGRAM_TOKEN?.trim();
     this.calendarTokenConflict=!!(this.isCalendarBot&&oldToken&&newToken&&oldToken===newToken);
     const token=this.isCalendarBot?(this.calendarTokenConflict?undefined:newToken):oldToken;
-    const owner=this.isCalendarBot?configuredOwner(env.CALENDAR_TELEGRAM_OWNER_ID):env.OLYMPUS_TELEGRAM_OWNER_ID;
+    const owner=this.isCalendarBot?(configuredOwner(env.CALENDAR_TELEGRAM_OWNER_ID)||configuredOwner(env.OLYMPUS_TELEGRAM_OWNER_ID)):env.OLYMPUS_TELEGRAM_OWNER_ID;
     this.calendarOwnerConfigured=!!configuredOwner(owner);
     const webhookSecret=token && (this.isCalendarBot?(env.CALENDAR_WEBHOOK_SECRET||createHmac('sha256',token).update('olympus-calendar-bot-webhook-secret-v1').digest('hex')):(env.OLYMPUS_WEBHOOK_SECRET||createHmac('sha256',token).update('olympus-telegram-webhook-secret-v1').digest('hex')));
     const settings=readSettings({
