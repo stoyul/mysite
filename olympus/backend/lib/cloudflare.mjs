@@ -17,6 +17,24 @@ function plusDay(date,days){const d=new Date(date+'T12:00:00Z');d.setUTCDate(d.g
 function localAt(date,minute,zone){const [y,m,d]=date.split('-').map(Number),h=Math.floor(minute/60),min=minute%60;const aim=Date.UTC(y,m-1,d,h,min);let guess=aim;for(let i=0;i<4;i++){const p=parts(zone,guess);guess+=aim-Date.UTC(p.y,p.m-1,p.d,p.h,p.min)}const p=parts(zone,guess);if(p.date!==date||p.h!==h||p.min!==min)return null;return guess}
 export function nextCalendarDelivery(zone,minute=540,now=Date.now()){const today=parts(zone,now).date;for(let i=0;i<=4;i++){const date=plusDay(today,i),time=localAt(date,minute,zone);if(time!==null&&time>now)return {date,time};}throw Error('No matching time')}
 const validMinute=m=>Number.isInteger(m)&&m>=0&&m<1440;
+// Authenticate raw Telegram Mini App launch data with this bot's token.
+export function verifyMiniInit(raw,token,now=Date.now()){
+ if(typeof raw!=='string'||raw.length>7000||!token)return null;
+ try{
+  const params=new URLSearchParams(raw),seen=new Set(),pairs=[];
+  for(const [k,v] of params){if(seen.has(k))return null;seen.add(k);if(k!=='hash')pairs.push([k,v]);}
+  const hash=params.get('hash')||'',date=Number(params.get('auth_date'));
+  if(!/^[a-f0-9]{64}$/.test(hash)||!Number.isInteger(date)||date*1000>now+60000||now-date*1000>30*60000)return null;
+  const check=pairs.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0).map(([k,v])=>k+'='+v).join('\n');
+  const key=createHmac('sha256','WebAppData').update(token).digest();
+  const expected=createHmac('sha256',key).update(check).digest();
+  if(!timingSafeEqual(Buffer.from(hash,'hex'),expected))return null;
+  const user=JSON.parse(params.get('user')||'null');
+  if(!user||!Number.isSafeInteger(user.id)||user.id<=0||user.is_bot===true)return null;
+  return {user,hash,authAt:date*1000};
+ }catch{return null;}
+}
+
 const signs=['в Овне','в Тельце','в Близнецах','в Раке','во Льве','в Деве','в Весах','в Скорпионе','в Стрельце','в Козероге','в Водолее','в Рыбах'];
 const week=[
 ['Аполлон · Солнце','Назови одно достижение и один навык, которому хочешь научиться.'],
@@ -34,6 +52,7 @@ export function createDailyCalendar(db,txn){
 db.exec(`
 CREATE TABLE IF NOT EXISTS calendar_pending (nonce_hash TEXT PRIMARY KEY, manage_hash TEXT UNIQUE NOT NULL, zone TEXT NOT NULL, minute INTEGER NOT NULL, expires INTEGER NOT NULL, chat_id TEXT);
 CREATE TABLE IF NOT EXISTS calendar_subscriptions (chat_id TEXT PRIMARY KEY, manage_hash TEXT UNIQUE NOT NULL, zone TEXT NOT NULL, minute INTEGER NOT NULL, consent_at INTEGER NOT NULL, next_at INTEGER NOT NULL, next_date TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS calendar_mini_optins (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS calendar_due ON calendar_subscriptions(next_at);
 CREATE TABLE IF NOT EXISTS calendar_receipts (chat_id TEXT NOT NULL, local_date TEXT NOT NULL, claimed_at INTEGER NOT NULL, PRIMARY KEY(chat_id,local_date));`);
 const run=(s,...p)=>db.prepare(s).run(...p),get=(s,...p)=>db.prepare(s).get(...p),all=(s,...p)=>db.prepare(s).all(...p);
@@ -43,6 +62,17 @@ return {
  parse(payload,secret){const p=String(payload||'');if(!/^cal_[A-Za-z0-9_-]{22}_[A-Za-z0-9_-]{16}$/.test(p))return null;const signed=p.slice(4,26)+'.'+p.slice(27);return validNonce(signed,secret)?signed.split('.')[0]:null;},
  claim(payload,id,secret,now=Date.now()){const n=this.parse(payload,secret);if(!n)return null;return txn(()=>{const row=get('SELECT * FROM calendar_pending WHERE nonce_hash=? AND expires>?',digest(n),now);if(!row||row.chat_id&&row.chat_id!==id)return null;run('UPDATE calendar_pending SET chat_id=? WHERE nonce_hash=?',id,digest(n));return {zone:row.zone,minute:row.minute};});},
  confirm(payload,id,secret,now=Date.now()){const n=this.parse(payload,secret);if(!n)return null;return txn(()=>{const row=get('SELECT * FROM calendar_pending WHERE nonce_hash=? AND chat_id=? AND expires>?',digest(n),id,now);if(!row)return null;const next=nextCalendarDelivery(row.zone,row.minute,now);run('INSERT INTO calendar_subscriptions(chat_id,manage_hash,zone,minute,consent_at,next_at,next_date) VALUES(?,?,?,?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET manage_hash=excluded.manage_hash,zone=excluded.zone,minute=excluded.minute,consent_at=excluded.consent_at,next_at=excluded.next_at,next_date=excluded.next_date',id,row.manage_hash,row.zone,row.minute,now,next.time,next.date);run('DELETE FROM calendar_pending WHERE nonce_hash=?',digest(n));return {enabled:true,zone:row.zone,minute:row.minute,nextAt:next.time};});},
+ miniOptIn(auth,zone,minute,now=Date.now()){
+  if(!auth||!validZone(zone)||!validMinute(minute))return null;
+  const id=String(auth.user.id),manage=randomBytes(32).toString('base64url'),next=nextCalendarDelivery(zone,minute,now);
+  return txn(()=>{
+   run('DELETE FROM calendar_mini_optins WHERE expires<=?',now);
+   if(!run('INSERT OR IGNORE INTO calendar_mini_optins(hash,expires) VALUES(?,?)',digest(auth.hash),auth.authAt+31*60000).changes)return {used:true};
+   run('INSERT INTO calendar_subscriptions(chat_id,manage_hash,zone,minute,consent_at,next_at,next_date) VALUES(?,?,?,?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET manage_hash=excluded.manage_hash,zone=excluded.zone,minute=excluded.minute,consent_at=excluded.consent_at,next_at=excluded.next_at,next_date=excluded.next_date',id,digest(manage),zone,minute,now,next.time,next.date);
+   run('DELETE FROM calendar_pending WHERE chat_id=?',id);
+   return {enabled:true,manage,zone,minute,nextAt:next.time};
+  });
+ },
  countEnabled(){return get('SELECT COUNT(*) AS n FROM calendar_subscriptions').n},
  enabledFor(id){return !!get('SELECT 1 FROM calendar_subscriptions WHERE chat_id=?',id)},
  status(manage,now=Date.now()){if(!tokenRe.test(manage||''))return {enabled:false};const hash=digest(manage),sub=get('SELECT * FROM calendar_subscriptions WHERE manage_hash=?',hash);if(sub)return asPublic(sub);return {enabled:false,pending:!!get('SELECT 1 FROM calendar_pending WHERE manage_hash=? AND expires>?',hash,now)}},
@@ -53,7 +83,7 @@ return {
  due(now=Date.now()){return all('SELECT * FROM calendar_subscriptions WHERE next_at<=? ORDER BY next_at LIMIT 100',now)},
  claimDue(row,now=Date.now()){return txn(()=>{const fresh=get('SELECT * FROM calendar_subscriptions WHERE chat_id=?',row.chat_id);if(!fresh||fresh.manage_hash!==row.manage_hash||fresh.next_at!==row.next_at||fresh.next_at>now)return false;const next=nextCalendarDelivery(fresh.zone,fresh.minute,now);run('UPDATE calendar_subscriptions SET next_at=?,next_date=? WHERE chat_id=?',next.time,next.date,fresh.chat_id);if(now-fresh.next_at>GRACE)return false;return !!run('INSERT OR IGNORE INTO calendar_receipts(chat_id,local_date,claimed_at) VALUES(?,?,?)',fresh.chat_id,fresh.next_date,now).changes;})},
  current(row){return !!get('SELECT 1 FROM calendar_subscriptions WHERE chat_id=? AND manage_hash=? AND zone=? AND minute=?',row.chat_id,row.manage_hash,row.zone,row.minute)},
- cleanup(now=Date.now()){run('DELETE FROM calendar_pending WHERE expires<=?',now);run('DELETE FROM calendar_receipts WHERE claimed_at<=?',now-45*DAY)}
+ cleanup(now=Date.now()){run('DELETE FROM calendar_mini_optins WHERE expires<=?',now);run('DELETE FROM calendar_pending WHERE expires<=?',now);run('DELETE FROM calendar_receipts WHERE claimed_at<=?',now-45*DAY)}
 }}
 
 
@@ -299,7 +329,7 @@ export class OlympusContacts extends DurableObject {
       if(endpoint==='telegram')pathname='/api/telegram';
       else{
         pathname='/api/calendar/'+endpoint;
-        const enabling=['config','prepare','update','member/config','member/redeem','member/save','member/event'].includes(endpoint);
+        const enabling=['config','prepare','mini-subscribe','update','member/config','member/redeem','member/save','member/event'].includes(endpoint);
         if(enabling&&!await this.dedicatedReady()){
           if(endpoint==='member/config')return this.calendarJson({available:false,linkTtl:600,events:memberEvents,connectUrl:'https://t.me/'+calendarBotUsername+'?start=member'});
           if(endpoint==='config')return this.calendarJson({available:false});
@@ -358,14 +388,27 @@ export class OlympusContacts extends DurableObject {
     if(request.method!=='POST')return reply({error:'method'},405);
     if(request.headers.get('origin')!==origin||origin!=='https://yuliastoyanova.com')return reply({error:'origin'},403);
     if(!/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type')||''))return reply({error:'content-type'},415);
-    if(Number(request.headers.get('content-length')||0)>4096)return reply({error:'size'},413);
-    const raw=await request.text();if(raw.length>4096)return reply({error:'size'},413);
+    const limit=path==='/api/calendar/mini-subscribe'?8192:4096;
+    if(Number(request.headers.get('content-length')||0)>limit)return reply({error:'size'},413);
+    const raw=await request.text();if(raw.length>limit)return reply({error:'size'},413);
     let body;try{body=JSON.parse(raw)}catch{return reply({error:'json'},400)}
     if(!body||typeof body!=='object'||Array.isArray(body))return reply({error:'json'},400);
     if(!this.calendar)return reply({available:false,error:'not-configured'},503);
     if(path==='/api/calendar/status')return reply({available,...this.calendar.status(body.manage)});
     if(path==='/api/calendar/off')return reply({available,...this.calendar.off(body.manage)});
     if(!available)return reply({available:false,error:'not-configured'},503);
+    if(path==='/api/calendar/mini-subscribe'){
+      if(!this.isCalendarBot||body.consent!==true)return reply({error:'consent'},403);
+      const auth=verifyMiniInit(body.initData,bot.token);
+      if(!auth)return reply({error:'telegram-auth'},401);
+      const item=this.calendar.miniOptIn(auth,body.zone,body.minute??540);
+      if(!item)return reply({error:'settings'},400);
+      if(item.used)return reply({error:'session-used'},409);
+      const id=String(auth.user.id);
+      this.contactStore.registerContact(id,auth.user);this.contactStore.contactStopped(id,false);
+      this.sourceRecord(id,String(body.source||'').toLowerCase());
+      return reply({available:true,...item},201);
+    }
     if(path==='/api/calendar/prepare'){
       const min=Math.floor(Date.now()/60000), ip=request.headers.get('cf-connecting-ip')||'unknown';
       for(const [k,v] of this.calendarRates)if(v.min!==min)this.calendarRates.delete(k);
