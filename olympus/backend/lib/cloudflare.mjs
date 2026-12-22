@@ -43,6 +43,8 @@ return {
  parse(payload,secret){const p=String(payload||'');if(!/^cal_[A-Za-z0-9_-]{22}_[A-Za-z0-9_-]{16}$/.test(p))return null;const signed=p.slice(4,26)+'.'+p.slice(27);return validNonce(signed,secret)?signed.split('.')[0]:null;},
  claim(payload,id,secret,now=Date.now()){const n=this.parse(payload,secret);if(!n)return null;return txn(()=>{const row=get('SELECT * FROM calendar_pending WHERE nonce_hash=? AND expires>?',digest(n),now);if(!row||row.chat_id&&row.chat_id!==id)return null;run('UPDATE calendar_pending SET chat_id=? WHERE nonce_hash=?',id,digest(n));return {zone:row.zone,minute:row.minute};});},
  confirm(payload,id,secret,now=Date.now()){const n=this.parse(payload,secret);if(!n)return null;return txn(()=>{const row=get('SELECT * FROM calendar_pending WHERE nonce_hash=? AND chat_id=? AND expires>?',digest(n),id,now);if(!row)return null;const next=nextCalendarDelivery(row.zone,row.minute,now);run('INSERT INTO calendar_subscriptions(chat_id,manage_hash,zone,minute,consent_at,next_at,next_date) VALUES(?,?,?,?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET manage_hash=excluded.manage_hash,zone=excluded.zone,minute=excluded.minute,consent_at=excluded.consent_at,next_at=excluded.next_at,next_date=excluded.next_date',id,row.manage_hash,row.zone,row.minute,now,next.time,next.date);run('DELETE FROM calendar_pending WHERE nonce_hash=?',digest(n));return {enabled:true,zone:row.zone,minute:row.minute,nextAt:next.time};});},
+ countEnabled(){return get('SELECT COUNT(*) AS n FROM calendar_subscriptions').n},
+ enabledFor(id){return !!get('SELECT 1 FROM calendar_subscriptions WHERE chat_id=?',id)},
  status(manage,now=Date.now()){if(!tokenRe.test(manage||''))return {enabled:false};const hash=digest(manage),sub=get('SELECT * FROM calendar_subscriptions WHERE manage_hash=?',hash);if(sub)return asPublic(sub);return {enabled:false,pending:!!get('SELECT 1 FROM calendar_pending WHERE manage_hash=? AND expires>?',hash,now)}},
  update(manage,zone,minute,now=Date.now()){if(!tokenRe.test(manage||'')||!validZone(zone)||!validMinute(minute))return null;const next=nextCalendarDelivery(zone,minute,now);run('UPDATE calendar_subscriptions SET zone=?,minute=?,next_at=?,next_date=? WHERE manage_hash=?',zone,minute,next.time,next.date,digest(manage));return this.status(manage,now)},
  off(manage){if(tokenRe.test(manage||'')){const h=digest(manage);txn(()=>{run('DELETE FROM calendar_pending WHERE manage_hash=?',h);run('DELETE FROM calendar_subscriptions WHERE manage_hash=?',h)})}return {enabled:false}},
@@ -242,12 +244,12 @@ export class OlympusContacts extends DurableObject {
     this.contactStore=store;
     try {
       this.calendar=createDailyCalendar(db,work=>storage.transactionSync(work));
-      this.calendarAvailable=!!settings.bot && typeof Astronomy?.MoonPhase==='function' && (this.isCalendarBot?env.CALENDAR_NOTIFICATIONS_ENABLED:env.OLYMPUS_CALENDAR_NOTIFICATIONS_ENABLED)!=='false';
+      this.calendarAvailable=this.isCalendarBot && !!settings.bot && typeof Astronomy?.MoonPhase==='function' && env.CALENDAR_NOTIFICATIONS_ENABLED!=='false';
     } catch { console.error('Calendar initialization unavailable'); }
     this.members=null;this.memberAvailable=false;this.memberAfterUpdates=new Set();this.memberBirthdayRunning=false;
     try{
       this.members=createCalendarMembers(db,work=>storage.transactionSync(work));
-      this.memberAvailable=!!settings.bot&&(this.isCalendarBot?env.CALENDAR_MEMBER_ENABLED:env.OLYMPUS_MEMBER_ENABLED)!=='false';
+      this.memberAvailable=this.isCalendarBot && !!settings.bot && env.CALENDAR_MEMBER_ENABLED!=='false';
     }catch{console.error('Calendar membership initialization unavailable');}
   }
   async ensureTelegramWebhook() {
@@ -304,7 +306,7 @@ export class OlympusContacts extends DurableObject {
     if(pathname==='/api/telegram'&&request.method==='POST') {
       try {const calendarResponse=await this.calendarWebhook(request);if(calendarResponse)return calendarResponse;}
       catch {console.error('Calendar webhook processing temporarily failed');return this.calendarJson({ok:false},503)}
-      try{memberPlan=await this.memberAfterPlan(request)}catch{console.error('Calendar invitation planning unavailable')}
+      // Test-bot commands must never append a calendar invitation or report.
     }
     if (pathname==='/api/config' && request.method==='GET') {
       this.ctx.waitUntil(this.ensureTelegramWebhook());
@@ -391,6 +393,14 @@ export class OlympusContacts extends DurableObject {
     if(command==='/stop'){this.calendar?.disable(id);this.members?.erase(id);return null;}
     if(command==='/delete'){this.calendar?.erase(id);this.members?.erase(id);return null;}
     if(this.isCalendarBot){const dedicatedResponse=await this.dedicatedBotCommand(update,id,command,param,callback);if(dedicatedResponse)return dedicatedResponse;}
+    if(!this.isCalendarBot && (command==='/calendar'||command==='/calendar_users'||command==='/start'&&param==='member'||command==='/start'&&param?.startsWith('cal_')||callback.startsWith('member_view:')||callback.startsWith('member_users:')||callback.startsWith('cal_confirm:'))){
+      if(!this.contactStore.updated(update.update_id)){
+        if(cb?.id)await this.calendarCall('answerCallbackQuery',{callback_query_id:cb.id}).catch(()=>{});
+        await this.calendarSend(id,'Календарь и его уведомления теперь в отдельном боте.',[{text:'Открыть бот календаря',url:'https://t.me/'+calendarBotUsername}]).catch(()=>{});
+        this.contactStore.recordUpdate(update.update_id);
+      }
+      return this.calendarJson({ok:true});
+    }
     const memberResponse=await this.memberSpecial(update,id,command,param,callback);if(memberResponse)return memberResponse;
     const special=command==='/calendar_off'||(command==='/start'&&param?.startsWith('cal_'))||callback.startsWith('cal_confirm:');
     if(!special)return null;
@@ -464,7 +474,7 @@ export class OlympusContacts extends DurableObject {
       return item?reply(item,201):reply({error:'expired-link'},403);
     }
     if(which==='save'){const item=this.members.save(body);return item===null?reply({error:'not-connected'},401):item===false?reply({error:'settings'},400):reply(item)}
-    if(which==='event'){const item=this.members.event(body.token,body.event,body.eventId);return item.ok?reply(item):reply(item,item.error==='rate'?429:item.error==='not-connected'?401:400)}
+    if(which==='event'){if(!memberEvents.includes(body.event))return reply({ok:false,error:'event'},400);return this.members.profile(body.token).connected?reply({ok:true,ignored:true}):reply({ok:false,error:'not-connected'},401)}
     return reply({error:'not-found'},404);
   }
   async memberPanel(id,page=1){
@@ -577,16 +587,15 @@ export class OlympusContacts extends DurableObject {
   }
   async calendarBotContactsPanel(id,page=1){
     if(!this.memberIsOwner(id))return;
-    const list=this.contactStore.contacts(page,10),date=ms=>new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeZone:'Europe/Berlin'}).format(new Date(ms));
-    const lines=['Контакты @Calendarolymp_bot · '+list.total+' всего · '+list.current+'/'+list.pages];
+    const list=this.contactStore.contacts(page,15);
+    const daily=this.calendar?.countEnabled();
+    const lines=['СОЮЗЫ ОЛИМПА · Календарь','Запустили бота: '+list.total,'Включили ежедневные уведомления: '+(daily??'недоступно'),'Страница '+list.current+'/'+list.pages];
     for(const row of list.users){
-      const stage=row.completed?'тест пройден':row.started?'тест начат':row.opened?'открыл тест':'запустил бота';
-      const status=row.blocked?'бот заблокирован':row.stopped?'сообщения отключены':'бот доступен';
-      const channel=['без подписки на канал','подписан на канал','вышел из канала'][row.subscribed]??'подписка на канал не проверена';
-      lines.push((row.name||'Без имени')+(row.username?' @'+row.username:'')+' · ID '+row.id+'\n'+date(row.registered)+' · '+stage+' · '+status+' · '+channel);
+      const enabled=this.calendar?.enabledFor(String(row.id));
+      const status=enabled===undefined?'не проверено':enabled?'🔔 включены':'🔕 выключены';
+      lines.push((row.name||'Без имени')+(row.username?' @'+row.username:'')+' · '+status+(row.blocked?' · бот заблокирован':''));
     }
     if(!list.users.length)lines.push('Пока никто не запускал бота.');
-    lines.push('Согласованная статистика календаря и ежедневных подписок в следующем сообщении или /calendar_users.');
     const buttons=[];
     if(list.current>1)buttons.push({text:'‹ Назад',callback_data:'calendarbot_users:'+String(list.current-1)});
     if(list.current<list.pages)buttons.push({text:'Дальше ›',callback_data:'calendarbot_users:'+String(list.current+1)});
@@ -617,16 +626,7 @@ export class OlympusContacts extends DurableObject {
         }else{
           const word=command==='/users'||command==='/calendar_users'?param:callback.split(':')[1];
           const page=/^[1-9][0-9]{0,5}$/.test(word||'')?Number(word):1;
-          if(contacts){
-            await this.calendarBotContactsPanel(id,page);
-            // The contact list is already delivered. A stats error must not cause duplicate contact replies.
-            this.contactStore.recordUpdate(update.update_id);
-            await this.memberPanel(id,1).catch(async()=>{await this.calendarSend(id,'Статистика календаря временно недоступна. Попробуй /calendar_users позже.').catch(()=>{})});
-            return ok();
-          }else{
-            try{await this.memberPanel(id,page)}
-            catch{await this.calendarSend(id,'Статистика календаря временно недоступна. Попробуй /calendar_users позже.')}
-          }
+          await this.calendarBotContactsPanel(id,page);
         }
       } else if(command==='/whoami')await this.calendarSend(id,'Твой Telegram ID: '+id);
       else await this.calendarSend(id,'Личная рассылка из этого бота не включена.');
