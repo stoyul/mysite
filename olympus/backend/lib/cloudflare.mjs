@@ -114,6 +114,9 @@ function createCalendarMembers(db,txn){
 const calendarContactsName='olympus-calendar-v1';
 const calendarBotUsername='Calendarolymp_bot';
 const salesNames={gifts:'Искусство дарить',love:'Искусство любить',talk:'Искусство говорить',conflict:'Искусство решать конфликты',realization:'Искусство реализовывать себя',agreement:'Искусство договариваться',book:'Союзы Олимпа',book_aphrodite:'Афродита',book_hera:'Гера',book_demeter:'Деметра',book_athena:'Афина',book_artemis:'Артемида',book_persephone:'Персефона',book_hestia:'Гестия',book_zeus:'Зевс',book_hades:'Аид',book_apollo:'Аполлон',book_hermes:'Гермес',book_ares:'Арес',book_dionysus:'Дионис',course_view:'Описание курса',course:'Обучение: программа и стоимость',consult:'Консультация'};
+const sourceNames={youtube:'YouTube',tiktok:'TikTok',instagram:'Instagram',telegram:'Telegram',threads:'Threads'};
+const sourceValid=k=>typeof k==='string'&&Object.hasOwn(sourceNames,k);
+function splitCalendarSource(payload){const text=String(payload||'');const split=text.match(/^(.*)__(youtube|tiktok|instagram|telegram|threads)$/);return split?{core:split[1],source:split[2]}:{core:text,source:''};}
 const salesValid=k=>typeof k==='string'&&Object.hasOwn(salesNames,k);
 const salesLink=k=>LINK+(k==='course_view'||k==='course'?'#learn':k==='consult'?'#learn/consult':'#catalog/'+k.replaceAll('_','-'));
 const salesShort=k=>k==='course_view'?'курс: описание':k==='course'?'курс: запрос':k==='consult'?'консультация':'📚 '+salesNames[k];
@@ -250,7 +253,7 @@ export class OlympusContacts extends DurableObject {
     this.calendarRates=new Map();this.calendarUpdates=new Set();this.calendarDelivering=false;
     this.contactStore=store;
     this.salesDb=null;
-    if(this.isCalendarBot){try{db.exec('CREATE TABLE IF NOT EXISTS calendar_sales_interest(chat_id TEXT NOT NULL, product TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(chat_id,product))');this.salesDb=db;}catch{console.error('Calendar sales interest unavailable');}}
+    if(this.isCalendarBot){try{db.exec('CREATE TABLE IF NOT EXISTS calendar_sales_interest(chat_id TEXT NOT NULL, product TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(chat_id,product)); CREATE INDEX IF NOT EXISTS calendar_sales_at ON calendar_sales_interest(at); CREATE TABLE IF NOT EXISTS calendar_contact_source(chat_id TEXT PRIMARY KEY, source TEXT NOT NULL, at INTEGER NOT NULL)');this.salesDb=db;}catch{console.error('Calendar sales interest unavailable');}}
 
     try {
       this.calendar=createDailyCalendar(db,work=>storage.transactionSync(work));
@@ -380,7 +383,7 @@ export class OlympusContacts extends DurableObject {
     const payload=await response.json();if(!response.ok||!payload.ok){const err=Error('Calendar Telegram request failed');err.code=payload.error_code;throw err;}return payload.result;
   }
   calendarSend(id,text,buttons=[]) {
-    return this.calendarCall('sendMessage',{chat_id:id,text,link_preview_options:{is_disabled:true},...(buttons.length?{reply_markup:{inline_keyboard:buttons.map(b=>[b])}}:{})});
+    return this.calendarCall('sendMessage',{chat_id:id,text,link_preview_options:{is_disabled:true},...(buttons.length?{reply_markup:{inline_keyboard:buttons.map(b=>Array.isArray(b)?b:[b])}}:{})});
   }
   async calendarWebhook(request) {
     const bot=this.settings.bot, header=request.headers.get('x-telegram-bot-api-secret-token');
@@ -425,9 +428,9 @@ export class OlympusContacts extends DurableObject {
         else {this.calendar.disable(id);text='Ежедневные уведомления календаря отключены.';}
       } else if(!this.calendarAvailable){text='Подключение календаря пока недоступно.';}
       else if(command==='/start'){
-        const p=this.calendar.claim(param,id,bot.secret);
+        const campaign=splitCalendarSource(param);const p=this.calendar.claim(campaign.core,id,bot.secret);if(p&&this.isCalendarBot)this.sourceRecord(id,campaign.source);
         if(!p)text='Ссылка устарела. Открой настройки календаря и запроси новую.';
-        else {const hm=String(Math.floor(p.minute/60)).padStart(2,'0')+':'+String(p.minute%60).padStart(2,'0');text='Получать ежедневное послание «Союзы Олимпа» в '+hm+' ('+p.zone+')? В нем архетип дня, Луна и рекомендация для твоих планов. Уведомления бесплатны; отключить можно в любое время в настройках или командой /calendar_off.';buttons=[{text:'🔔 Включить уведомления!',callback_data:'cal_confirm:'+param}]}
+        else {const hm=String(Math.floor(p.minute/60)).padStart(2,'0')+':'+String(p.minute%60).padStart(2,'0');text='Получать ежедневное послание «Союзы Олимпа» в '+hm+' ('+p.zone+')? В нем архетип дня, Луна и рекомендация для твоих планов. Уведомления бесплатны; отключить можно в любое время в настройках или командой /calendar_off.';buttons=[{text:'🔔 Включить уведомления!',callback_data:'cal_confirm:'+campaign.core}]}
       } else {
         const p=this.calendar.confirm(callback.slice('cal_confirm:'.length),id,bot.secret);if(p&&this.isCalendarBot)this.contactStore.contactStopped(id,false);
         text=p?'Уведомления включены. Следующее придет в выбранное местное время. Отключить: /calendar_off.':'Ссылка подтверждения устарела или уже использована.';
@@ -610,7 +613,8 @@ export class OlympusContacts extends DurableObject {
     this.salesDb.prepare('INSERT INTO calendar_sales_interest(chat_id,product,at) VALUES(?,?,?) ON CONFLICT(chat_id,product) DO UPDATE SET at=excluded.at').run(id,product,Date.now());
     return true;
   }
-  salesErase(id){if(this.salesDb)this.salesDb.prepare('DELETE FROM calendar_sales_interest WHERE chat_id=?').run(id);}
+  sourceRecord(id,k){if(this.salesDb&&sourceValid(k))this.salesDb.prepare('INSERT OR IGNORE INTO calendar_contact_source(chat_id,source,at) VALUES(?,?,?)').run(id,k,Date.now());}
+  salesErase(id){if(this.salesDb){this.salesDb.prepare('DELETE FROM calendar_sales_interest WHERE chat_id=?').run(id);this.salesDb.prepare('DELETE FROM calendar_contact_source WHERE chat_id=?').run(id);}}
   salesCleanup(){if(this.salesDb)this.salesDb.prepare('DELETE FROM calendar_sales_interest WHERE at<?').run(Date.now()-180*DAY);}
   salesFor(id){try{return this.salesDb?this.salesDb.prepare('SELECT product FROM calendar_sales_interest WHERE chat_id=? AND at>=? ORDER BY at DESC,product').all(id,Date.now()-180*DAY).map(x=>x.product).filter(salesValid):[]}catch{return []}}
   async salesPrompt(id,k,confirmed=false){
@@ -621,34 +625,45 @@ export class OlympusContacts extends DurableObject {
       await this.calendarSend(id,text,[{text:courseView?'Открыть и сообщить об интересе':'Да, сообщить Юлии',callback_data:'sales_yes:'+k},{text:'Посмотреть без передачи интереса',url:home},{text:'Написать Юлии напрямую',url:direct}]);return;
     }
     let recorded=false;try{recorded=this.salesRecord(id,k)}catch{}
-    const text=recorded?(courseView?'Интерес к описанию курса отмечен. Открой программу по кнопке ниже.':'Запрос передан в список интересов Юлии: '+title+'. При желании можешь написать ей сразу.'):'Не удалось сохранить запрос. Можешь написать Юлии напрямую.';
+    const text=recorded?(courseView?'Вот описание курса. Нажми «Открыть программу».':'Запрос принят: '+title+'. При желании можешь написать ей сразу.'):'Не удалось сохранить запрос. Можешь написать Юлии напрямую.';
     await this.calendarSend(id,text,[{text:courseView?'Открыть программу':'Посмотреть информацию',url:home},{text:'Написать Юлии',url:direct}]);
   }
-  async calendarBotContactsPanel(id,page=1){
+  async calendarBotContactsPanel(id,page=1,view='people'){
     if(!this.memberIsOwner(id))return;
     this.salesCleanup();
-    const list=this.contactStore.contacts(page,10),pages=Math.max(1,Math.ceil(list.total/10));
-    const current=Math.min(Math.max(1,Number(list.current)||1),pages);
-    const daily=this.calendar?.countEnabled();
-    const lines=['🏛 СОЮЗЫ ОЛИМПА','Запустили: '+list.total+' · 🔔 '+(daily??'—')+(list.total>10?' · '+current+'/'+pages:''),'🔔 / 🔕 уведомления · ❌ отписался/заблокировал · ✅ активен'];
-    for(const row of list.users){
-      const enabled=this.calendar?.enabledFor(String(row.id));
-      const bell=enabled===undefined?'❔':enabled?'🔔':'🔕';
-      const inactive=!!(row.blocked||row.stopped);
+    const db=this.salesDb;if(!db){await this.calendarSend(id,'Статистика временно недоступна.');return;}
+    const active="(c.blocked=0 AND c.stopped=0)",left="(c.blocked<>0 OR c.stopped<>0)";
+    const base=" FROM contacts c LEFT JOIN calendar_subscriptions n ON n.chat_id=c.id LEFT JOIN (SELECT chat_id,MAX(at) AS latest FROM calendar_sales_interest WHERE at>=? GROUP BY chat_id) i ON i.chat_id=c.id LEFT JOIN calendar_contact_source s ON s.chat_id=c.id";
+    const cutoff=Date.now()-180*DAY;
+    const total=db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN "+active+" AND n.chat_id IS NOT NULL THEN 1 ELSE 0 END),0) AS notified, COALESCE(SUM(CASE WHEN "+left+" THEN 1 ELSE 0 END),0) AS departed, COALESCE(SUM(CASE WHEN "+active+" AND i.latest IS NOT NULL THEN 1 ELSE 0 END),0) AS interested"+base).get(cutoff);
+    const sources=db.prepare("SELECT COALESCE(s.source,'unknown') AS source, COUNT(*) n"+base+" GROUP BY COALESCE(s.source,'unknown')").all(cutoff);
+    const sourceCount=Object.fromEntries(sources.map(r=>[r.source,r.n]));
+    let where=active,label='Пользователи';
+    if(view==='interest'){where=active+" AND i.latest IS NOT NULL";label='Запросы книг и обучения';}
+    else if(view==='notify'){where=active+" AND n.chat_id IS NOT NULL";label='Получают уведомления';}
+    else if(view==='left'){where=left;label='Отписались';}
+    else if(view==='unknown'){where="s.source IS NULL";label='Источник неизвестен';}
+    else if(sourceValid(view)){where="s.source=?";label=sourceNames[view];}
+    else view='people';
+    const params=sourceValid(view)?[cutoff,view]:[cutoff];
+    const totalView=db.prepare("SELECT COUNT(*) n"+base+" WHERE "+where).get(...params).n;
+    const limit=10,pages=Math.max(1,Math.ceil(totalView/limit)),current=Math.min(Math.max(1,Number(page)||1),pages);
+    const list=db.prepare("SELECT c.id,c.name,c.username,c.blocked,c.stopped,n.chat_id IS NOT NULL AS notify,s.source"+base+" WHERE "+where+" ORDER BY CASE WHEN "+left+" THEN 1 ELSE 0 END, CASE WHEN i.latest IS NOT NULL THEN 0 ELSE 1 END, i.latest DESC, CASE WHEN n.chat_id IS NOT NULL THEN 0 ELSE 1 END,c.registered DESC,c.id DESC LIMIT ? OFFSET ?").all(...params,limit,(current-1)*limit);
+    const lines=['🏛 СОЮЗЫ ОЛИМПА','Запустили бота: '+total.n+' | 🔔 Уведомления: '+total.notified+' | ❌ Отписались: '+total.departed,'📚🎓 Запросы: '+total.interested,'Источники: YouTube '+(sourceCount.youtube||0)+' · TikTok '+(sourceCount.tiktok||0)+' · Instagram '+(sourceCount.instagram||0)+(sourceCount.telegram?' · Telegram '+sourceCount.telegram:'')+(sourceCount.threads?' · Threads '+sourceCount.threads:'')+' · Неизвестен '+(sourceCount.unknown||0),'',''+label+' ('+totalView+')'+(pages>1?' · '+current+'/'+pages:'')];
+    for(const row of list){
+      const inactive=!!(row.blocked||row.stopped),bell=inactive?'❌':row.notify?'🔔':'🔕';
       const interests=this.salesFor(String(row.id));
       const books=interests.filter(k=>!['course_view','course','consult'].includes(k));
-      const course=interests.includes('course')?'🎓 запрос':interests.includes('course_view')?'🎓 описание':'';
-      const other=interests.includes('consult')?'💬 консультация':'';
-      const labels=[books.length?'📚 '+books.map(k=>salesNames[k]).join(', '):'',course,other].filter(Boolean).join(' · ');
-      const username=/^[A-Za-z0-9_]{1,32}$/.test(row.username||'')?' @'+row.username:' без @логина';
-      lines.push((inactive?'❌':'✅')+' '+bell+' '+(salesClean(row.name)||'Без имени')+username+(labels?'\n   '+labels:''));
+      const course=interests.includes('course')?'🎓 Запросил программу и стоимость':interests.includes('course_view')?'🎓 Запросил описание курса':'';
+      const other=interests.includes('consult')?'💬 Запросил консультацию':'';
+      const labels=[books.length?'📚 Запросил: '+books.map(k=>salesNames[k]).join(', '):'',course,other].filter(Boolean).join(' · ');
+      const username=/^[A-Za-z0-9_]{1,32}$/.test(row.username||'')?' @'+row.username:'';
+      lines.push(bell+' '+(salesClean(row.name)||'Без имени')+username+' · '+(sourceNames[row.source]||'Источник неизвестен')+(labels?'\n   '+labels:''));
     }
-    if(!list.users.length)lines.push('Пока никто не запускал бота.');
-    lines.push('📚/🎓 только подтвержденный интерес, не покупка. ❌ не писать. История интереса: 180 дней.');
-    const buttons=[];
-    if(current>1)buttons.push({text:'‹ Назад',callback_data:'calendarbot_users:'+String(current-1)});
-    if(current<pages)buttons.push({text:'Дальше ›',callback_data:'calendarbot_users:'+String(current+1)});
-    // Telegram messages are limited to 4096 characters; page size keeps normal reports compact. If necessary split at row boundaries.
+    if(!list.length)lines.push('Пока никого.');
+    const button=(text,key,p=1)=>({text,callback_data:'calendarbot_users:'+key+':'+p});
+    const buttons=[[button('Пользователи','people'),button('📚🎓 Запросы','interest')],[button('🔔 Уведомления','notify'),button('❌ Отписались','left')],[button('YouTube','youtube'),button('TikTok','tiktok'),button('Instagram','instagram')],[button('Неизвестен','unknown'),...(sourceCount.telegram?[button('Telegram','telegram')]:[]),...(sourceCount.threads?[button('Threads','threads')]:[])]];
+    const pagesRow=[];if(current>1)pagesRow.push(button('‹ Назад',view,current-1));if(current<pages)pagesRow.push(button('Дальше ›',view,current+1));if(pagesRow.length)buttons.push(pagesRow);
     let batch='';for(const line of lines){if(batch&&batch.length+line.length+1>3800){await this.calendarSend(id,batch);batch='';}batch+=(batch?'\n':'')+line;}if(batch)await this.calendarSend(id,batch,buttons);
   }
   async dedicatedBotCommand(update,id,command,param,callback){
@@ -661,7 +676,9 @@ export class OlympusContacts extends DurableObject {
     const welcome=command==='/start'||command==='/calendar';
     const contacts=command==='/users'||callback.startsWith('calendarbot_users:');
     const members=command==='/calendar_users'||callback.startsWith('member_users:');
-    const salesStart=command==='/start'&&String(param||'').startsWith('interest_')?String(param).slice(9):'';const salesConfirm=callback.startsWith('sales_yes:')?callback.slice(10):'';
+    const salesStart=command==='/start'&&String(param||'').startsWith('interest_')?String(param).slice(9):'';
+    const directRequest=command==='/start'&&String(param||'').startsWith('request_')?splitCalendarSource(String(param).slice(8)):{core:'',source:''};
+    const salesConfirm=callback.startsWith('sales_yes:')?callback.slice(10):'';
     const requested=welcome||contacts||members||command==='/whoami'||command==='/send'||command==='/stop'||command==='/delete'||salesValid(salesConfirm);
     if(!requested)return null;
     if(this.contactStore.updated(update.update_id)||this.calendarUpdates.has(update.update_id))return ok();
@@ -670,21 +687,24 @@ export class OlympusContacts extends DurableObject {
       if(cb?.id)await this.calendarCall('answerCallbackQuery',{callback_query_id:cb.id}).catch(()=>{});
       if(command==='/stop'){this.contactStore.contactStopped(id,true);await this.calendarSend(id,'Уведомления отключены. Чтобы вернуться, используй /start. Удалить данные можно командой /delete.');}
       else if(command==='/delete'){this.salesErase(id);this.contactStore.erase(id);await this.calendarSend(id,'Данные бота, запросы о книгах и курсах удалены.');}
-      else if(salesValid(salesStart)||salesValid(salesConfirm)){
+      else if(salesValid(salesStart)||salesValid(salesConfirm)||salesValid(directRequest.core)){
         this.contactStore.registerContact(id,update.message?.from??cb?.from);
-        if(salesValid(salesConfirm))this.contactStore.contactStopped(id,false);
-        await this.salesPrompt(id,salesValid(salesConfirm)?salesConfirm:salesStart,salesValid(salesConfirm));
+        if(salesValid(directRequest.core)){this.sourceRecord(id,directRequest.source);this.contactStore.contactStopped(id,false);await this.salesPrompt(id,directRequest.core,true);}
+        else {if(salesValid(salesConfirm))this.contactStore.contactStopped(id,false);await this.salesPrompt(id,salesValid(salesConfirm)?salesConfirm:salesStart,salesValid(salesConfirm));}
       }else if(welcome){
         this.contactStore.registerContact(id,update.message.from);
+        if(command==='/start')this.sourceRecord(id,String(param||'').toLowerCase());
         this.contactStore.contactStopped(id,false);
         await this.calendarBotWelcome(id);
       } else if(contacts||members){
         if(!this.memberIsOwner(id)){
           await this.calendarSend(id,'Статистика доступна только владельцу бота. '+(!this.settings.bot.ownerId?'Администратор еще не настроен. Для проверки своего Telegram ID используй /whoami.':''));
         }else{
-          const word=command==='/users'||command==='/calendar_users'?param:callback.split(':')[1];
+          const parts=callback.startsWith('calendarbot_users:')?callback.split(':').slice(1):[String(param||'')];
+          const view=/^[a-z_]+$/.test(parts[0]||'')?parts[0]:'people';
+          const word=parts.length>1?parts[1]:parts[0];
           const page=/^[1-9][0-9]{0,5}$/.test(word||'')?Number(word):1;
-          await this.calendarBotContactsPanel(id,page);
+          await this.calendarBotContactsPanel(id,page,view);
         }
       } else if(command==='/whoami')await this.calendarSend(id,'Твой Telegram ID: '+id);
       else await this.calendarSend(id,'Личная рассылка из этого бота не включена.');
