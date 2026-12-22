@@ -492,7 +492,7 @@ export class OlympusContacts extends DurableObject {
         let message;
         try{message=dailyCalendarMessage(row)}catch{console.error('Calendar ephemeris failed');continue}
         if(!this.calendar.claimDue(row)||!this.calendar.current(row))continue;
-        try{const god=['apollo','artemis','ares','hermes','zeus','pandemos','hades'][new Date(row.next_date+'T12:00:00Z').getUTCDay()];await this.calendarSend(row.chat_id,message,[{text:'Открыть календарь',url:LINK},{text:'Архетип дня и книга',url:LINK+'#god/'+god}]);}
+        try{const god=['apollo','artemis','ares','hermes','zeus','pandemos','hades'][new Date(row.next_date+'T12:00:00Z').getUTCDay()];await this.calendarSend(row.chat_id,message,[{text:'Открыть дневник',url:LINK+'#journal/'+row.next_date},{text:'Открыть календарь',url:LINK},{text:'Архетип дня и книга',url:LINK+'#god/'+god}]);}
         catch(err){if(err.code===403){this.calendar.disable(row.chat_id);if(this.isCalendarBot)this.contactStore.contactBlocked(String(row.chat_id),true);}console.error('Calendar delivery failed; will not repeat an uncertain send');}
       }
     } finally {this.calendarDelivering=false}
