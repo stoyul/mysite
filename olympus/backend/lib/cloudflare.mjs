@@ -662,14 +662,14 @@ export class OlympusContacts extends DurableObject {
   salesFor(id){try{return this.salesDb?this.salesDb.prepare('SELECT product FROM calendar_sales_interest WHERE chat_id=? AND at>=? ORDER BY at DESC,product').all(id,Date.now()-180*DAY).map(x=>x.product).filter(salesValid):[]}catch{return []}}
   async salesPrompt(id,k,confirmed=false){
     const courseView=k==='course_view',title=salesNames[k],home=salesLink(k);
-    const direct='https://t.me/stoyul?text='+encodeURIComponent(k==='course'||courseView?'Здравствуйте, Юлия! Хочу узнать подробнее об обучении «Союзы Олимпа».':k==='consult'?'Здравствуйте, Юлия! Хочу узнать об индивидуальной консультации.':'Здравствуйте, Юлия! Хочу узнать, как приобрести книгу «'+title+'».');
+    const direct='https://t.me/stoyul?text='+encodeURIComponent(k==='course'||courseView?'Здравствуйте! Хочу узнать подробнее об обучении «Союзы Олимпа».':k==='consult'?'Здравствуйте! Хочу узнать об индивидуальной консультации.':'Здравствуйте! Хочу узнать, как приобрести книгу «'+title+'».');
     if(!confirmed){
-      const text=(courseView?'Хочешь познакомиться с программой курса?':'Твой запрос: '+title)+ '\n\nХочешь, чтобы Юлия знала, какая тема тебя заинтересовала, и могла ответить лично? Это ни к чему не обязывает. Можно просто посмотреть информацию.';
-      await this.calendarSend(id,text,[{text:courseView?'Открыть и сообщить об интересе':'Да, сообщить Юлии',callback_data:'sales_yes:'+k},{text:'Посмотреть без передачи интереса',url:home},{text:'Написать автору напрямую',url:direct},{text:'Перейти в Telegram-канал',url:'https://t.me/goddesslinea'}]);return;
+      const text=(courseView?'Хочешь познакомиться с программой курса?':'Твой запрос: '+title)+ '\n\nОтправь запрос команде проекта, чтобы мы могли ответить на твой вопрос. Или просто открой информацию.';
+      await this.calendarSend(id,text,[{text:courseView?'Получить информацию об обучении':'Отправить запрос',callback_data:'sales_yes:'+k},{text:'Посмотреть информацию',url:home},{text:'Написать нам напрямую',url:direct},{text:'Перейти в Telegram-канал',url:'https://t.me/goddesslinea'}]);return;
     }
     let recorded=false;try{recorded=this.salesRecord(id,k)}catch{}
-    const text=recorded?(courseView?'Вот описание курса. Нажми «Открыть программу».':'Запрос принят: '+title+'. При желании напиши автору напрямую.'):'Не удалось сохранить запрос. Можешь написать автору напрямую.';
-    await this.calendarSend(id,text,[{text:courseView?'Открыть программу':'Посмотреть информацию',url:home},{text:'Написать автору напрямую',url:direct},{text:'Перейти в Telegram-канал',url:'https://t.me/goddesslinea'}]);
+    const text=recorded?(courseView?'Вот описание курса. Нажми «Открыть программу».':'Запрос принят: '+title+'. При желании напиши нам напрямую.'):'Не удалось сохранить запрос. Можешь написать нам напрямую.';
+    await this.calendarSend(id,text,[{text:courseView?'Открыть программу':'Посмотреть информацию',url:home},{text:'Написать нам напрямую',url:direct},{text:'Перейти в Telegram-канал',url:'https://t.me/goddesslinea'}]);
   }
   async calendarBotContactsPanel(id,page=1,view='people'){
     if(!this.memberIsOwner(id))return;
