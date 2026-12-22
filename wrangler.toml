@@ -1,6 +1,7 @@
 name = "mysite"
 main = "time-for-us/backend/worker.mjs"
 compatibility_date = "2026-10-07"
+keep_vars = true
 
 compatibility_flags = ["nodejs_compat"]
 
