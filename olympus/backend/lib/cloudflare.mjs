@@ -52,6 +52,60 @@ return {
  cleanup(now=Date.now()){run('DELETE FROM calendar_pending WHERE expires<=?',now);run('DELETE FROM calendar_receipts WHERE claimed_at<=?',now-45*DAY)}
 }}
 
+
+const memberTokenRe=/^[A-Za-z0-9_-]{43}$/;
+const memberLinkRe=/^[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{16}$/;
+const memberEventFields={calendar_opened:'opened_count',test_completed:'test_count',practice_completed:'practice_count',day_goal_marked:'goal_count',book_cta_clicked:'book_count'};
+const memberEvents=Object.keys(memberEventFields);
+const memberEventIdRe=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const memberTag=(secret,n)=>createHmac('sha256',secret).update('olympus-member-v1:'+n).digest().subarray(0,12).toString('base64url');
+function memberLinkPart(value,secret){if(typeof value!=='string'||!memberLinkRe.test(value)||!secret)return null;const [n,t]=value.split('.');return timingSafeEqual(Buffer.from(t),Buffer.from(memberTag(secret,n)))?n:null}
+function validBirth(month,day){return Number.isInteger(month)&&Number.isInteger(day)&&month>=1&&month<=12&&day>=1&&day<=new Date(Date.UTC(2024,month,0)).getUTCDate()}
+function nextBirthday(zone,month,day,now=Date.now()){
+ const y=parts(zone,now).y;
+ for(let i=0;i<=8;i++){const year=y+i,date=String(year).padStart(4,'0')+'-'+String(month).padStart(2,'0')+'-'+String(day).padStart(2,'0');const d=new Date(date+'T12:00:00Z');if(Number.isNaN(+d)||d.toISOString().slice(0,10)!==date)continue;const at=localAt(date,540,zone);if(at!==null&&at>now)return {at,date};}
+ throw Error('No next birthday');
+}
+function validMemberName(value){return typeof value==='string'&&value.length<=60&&!/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(value)}
+function createCalendarMembers(db,txn){
+ db.exec(`
+ CREATE TABLE IF NOT EXISTS calendar_member_links (nonce_hash TEXT PRIMARY KEY,chat_id TEXT NOT NULL,expires INTEGER NOT NULL);
+ CREATE INDEX IF NOT EXISTS calendar_member_link_chat ON calendar_member_links(chat_id);
+ CREATE TABLE IF NOT EXISTS calendar_members (chat_id TEXT PRIMARY KEY,token_hash TEXT UNIQUE NOT NULL,joined_at INTEGER NOT NULL,last_active INTEGER NOT NULL,name TEXT NOT NULL DEFAULT '',zone TEXT NOT NULL,birthday_month INTEGER,birthday_day INTEGER,birthday_enabled INTEGER NOT NULL DEFAULT 0,birthday_at INTEGER,birthday_date TEXT,opened_count INTEGER NOT NULL DEFAULT 0,test_count INTEGER NOT NULL DEFAULT 0,practice_count INTEGER NOT NULL DEFAULT 0,goal_count INTEGER NOT NULL DEFAULT 0,book_count INTEGER NOT NULL DEFAULT 0);
+ CREATE INDEX IF NOT EXISTS calendar_member_birthday_due ON calendar_members(birthday_at);
+ CREATE TABLE IF NOT EXISTS calendar_member_events (chat_id TEXT NOT NULL,event_hash TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(chat_id,event_hash));
+ CREATE INDEX IF NOT EXISTS calendar_member_event_at ON calendar_member_events(chat_id,at);
+ CREATE TABLE IF NOT EXISTS calendar_birthday_receipts (chat_id TEXT NOT NULL,year INTEGER NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(chat_id,year));`);
+ const run=(s,...p)=>db.prepare(s).run(...p),get=(s,...p)=>db.prepare(s).get(...p),all=(s,...p)=>db.prepare(s).all(...p);
+ const byToken=token=>typeof token==='string'&&memberTokenRe.test(token)?get('SELECT * FROM calendar_members WHERE token_hash=?',digest(token)):null;
+ const profile=r=>({name:r.name,zone:r.zone,birthdayEnabled:!!r.birthday_enabled,birthdayMonth:r.birthday_enabled?r.birthday_month:null,birthdayDay:r.birthday_enabled?r.birthday_day:null});
+ return {
+  issue(id,secret,now=Date.now()){const n=randomBytes(16).toString('base64url');txn(()=>{run('DELETE FROM calendar_member_links WHERE chat_id=?',id);run('INSERT INTO calendar_member_links VALUES(?,?,?)',digest(n),id,now+10*60000)});return n+'.'+memberTag(secret,n)},
+  redeem(link,consent,zone,secret,now=Date.now()){const n=memberLinkPart(link,secret);if(!n||consent!==true||!validZone(zone))return null;return txn(()=>{const row=get('SELECT * FROM calendar_member_links WHERE nonce_hash=? AND expires>?',digest(n),now);if(!row)return null;const token=randomBytes(32).toString('base64url'),hash=digest(token),prior=get('SELECT * FROM calendar_members WHERE chat_id=?',row.chat_id);const next=prior?.birthday_enabled?nextBirthday(zone,prior.birthday_month,prior.birthday_day,now):null;run('INSERT INTO calendar_members(chat_id,token_hash,joined_at,last_active,zone) VALUES(?,?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET token_hash=excluded.token_hash,last_active=excluded.last_active,zone=excluded.zone,birthday_at=?,birthday_date=?',row.chat_id,hash,now,now,zone,next?.at??null,next?.date??null);run('DELETE FROM calendar_member_links WHERE nonce_hash=?',digest(n));return {ok:true,token,profile:profile(get('SELECT * FROM calendar_members WHERE chat_id=?',row.chat_id))};})},
+  profile(token){const row=byToken(token);return row?{connected:true,profile:profile(row)}:{connected:false}},
+  save(body,now=Date.now()){const row=byToken(body.token);if(!row)return null;const name=body.name===undefined?row.name:body.name;if(!validMemberName(name)||!validZone(body.zone)||typeof body.birthdayEnabled!=='boolean')return false;const enabled=body.birthdayEnabled,month=enabled?body.birthdayMonth:null,day=enabled?body.birthdayDay:null;if(enabled&&!validBirth(month,day))return false;const next=enabled?nextBirthday(body.zone,month,day,now):null;run('UPDATE calendar_members SET name=?,zone=?,birthday_enabled=?,birthday_month=?,birthday_day=?,birthday_at=?,birthday_date=?,last_active=? WHERE chat_id=? AND token_hash=?',name.trim(),body.zone,enabled?1:0,month,day,next?.at??null,next?.date??null,now,row.chat_id,row.token_hash);return this.profile(body.token)},
+  event(token,event,eventId,now=Date.now()){
+   if(!Object.hasOwn(memberEventFields,event)||typeof eventId!=='string'||!memberEventIdRe.test(eventId))return {error:'invalid-event'};
+   const row=byToken(token);if(!row)return {error:'not-connected'};
+   return txn(()=>{const eventHash=digest(eventId.toLowerCase());if(get('SELECT 1 FROM calendar_member_events WHERE chat_id=? AND event_hash=?',row.chat_id,eventHash))return {ok:true,duplicate:true};
+    const rate=get('SELECT COUNT(*) AS n FROM calendar_member_events WHERE chat_id=? AND at>?',row.chat_id,now-DAY)?.n??0;
+    if(rate>=250)return {error:'rate'};
+    run('INSERT INTO calendar_member_events VALUES(?,?,?)',row.chat_id,eventHash,now);
+    const field=memberEventFields[event];run('UPDATE calendar_members SET '+field+'='+field+'+1,last_active=? WHERE chat_id=? AND token_hash=?',now,row.chat_id,row.token_hash);return {ok:true};
+   });
+  },
+  birthdayOff(id){run('UPDATE calendar_members SET birthday_enabled=0,birthday_month=NULL,birthday_day=NULL,birthday_at=NULL,birthday_date=NULL WHERE chat_id=?',id)},
+  erase(id){txn(()=>{run('DELETE FROM calendar_member_links WHERE chat_id=?',id);run('DELETE FROM calendar_members WHERE chat_id=?',id);run('DELETE FROM calendar_member_events WHERE chat_id=?',id);run('DELETE FROM calendar_birthday_receipts WHERE chat_id=?',id)})},
+  disconnect(token){const row=byToken(token);if(row)this.erase(row.chat_id);return {connected:false}},
+  due(now=Date.now()){return all('SELECT chat_id,token_hash,name,zone,birthday_at,birthday_date,birthday_enabled FROM calendar_members WHERE birthday_enabled=1 AND birthday_at<=? ORDER BY birthday_at LIMIT 30',now)},
+  claimBirthday(row,now=Date.now()){return txn(()=>{const fresh=get('SELECT * FROM calendar_members WHERE chat_id=?',row.chat_id);if(!fresh||!fresh.birthday_enabled||fresh.birthday_at!==row.birthday_at||fresh.token_hash!==row.token_hash||fresh.birthday_at>now)return null;const next=nextBirthday(fresh.zone,fresh.birthday_month,fresh.birthday_day,now);run('UPDATE calendar_members SET birthday_at=?,birthday_date=? WHERE chat_id=?',next.at,next.date,fresh.chat_id);if(now-fresh.birthday_at>GRACE)return null;const year=Number(fresh.birthday_date.slice(0,4));if(!run('INSERT OR IGNORE INTO calendar_birthday_receipts VALUES(?,?,?)',fresh.chat_id,year,now).changes)return null;return {chat_id:fresh.chat_id,name:fresh.name,token_hash:fresh.token_hash,zone:fresh.zone,birthday_month:fresh.birthday_month,birthday_day:fresh.birthday_day}})},
+  currentBirthday(row){return !!get('SELECT 1 FROM calendar_members WHERE chat_id=? AND token_hash=? AND birthday_enabled=1 AND zone=? AND birthday_month=? AND birthday_day=?',row.chat_id,row.token_hash,row.zone,row.birthday_month,row.birthday_day)},
+  summary(now=Date.now()){let daily=null;try{daily=get('SELECT COUNT(*) AS n FROM calendar_subscriptions').n}catch{};return {...get(`SELECT COUNT(*) AS joined,COALESCE(SUM(last_active>?),0) AS active,COALESCE(SUM(CASE WHEN test_count>0 OR EXISTS(SELECT 1 FROM contacts c WHERE c.id=m.chat_id AND c.completed IS NOT NULL) THEN 1 ELSE 0 END),0) AS tested,COALESCE(SUM(test_count),0) AS tests,COALESCE(SUM(opened_count),0) AS opened,COALESCE(SUM(practice_count),0) AS practices,COALESCE(SUM(goal_count),0) AS goals,COALESCE(SUM(book_count),0) AS books,COALESCE(SUM(birthday_enabled),0) AS birthdays FROM calendar_members m`,now-30*DAY),daily}},
+  adminPage(page,size=8){const total=get('SELECT COUNT(*) n FROM calendar_members').n,pages=Math.max(1,Math.ceil(total/size)),current=Math.min(pages,Math.max(1,Number(page)||1));let rows;const select=`SELECT m.chat_id,m.name,m.joined_at,m.last_active,m.opened_count,m.test_count,m.practice_count,m.goal_count,m.book_count,m.birthday_enabled,EXISTS(SELECT 1 FROM contacts c WHERE c.id=m.chat_id AND c.completed IS NOT NULL) AS bot_test,`;const tail=` FROM calendar_members m ORDER BY m.last_active DESC,m.joined_at DESC LIMIT ? OFFSET ?`;try{rows=all(select+'EXISTS(SELECT 1 FROM calendar_subscriptions n WHERE n.chat_id=m.chat_id) AS daily'+tail,size,(current-1)*size)}catch{rows=all(select+'NULL AS daily'+tail,size,(current-1)*size)}return {total,pages,current,rows}},
+  cleanup(now=Date.now()){run('DELETE FROM calendar_member_links WHERE expires<=?',now);run('DELETE FROM calendar_member_events WHERE at<?',now-45*DAY);run('DELETE FROM calendar_birthday_receipts WHERE at<?',now-2*366*DAY)}
+ };
+}
+
 const contactsName='olympus-contacts-v1';
 export function olympusContacts(env) {
   return env.OLYMPUS_CONTACTS.get(env.OLYMPUS_CONTACTS.idFromName(contactsName));
@@ -131,6 +185,11 @@ export class OlympusContacts extends DurableObject {
       this.calendar=createDailyCalendar(db,work=>storage.transactionSync(work));
       this.calendarAvailable=!!settings.bot && typeof Astronomy?.MoonPhase==='function' && env.OLYMPUS_CALENDAR_NOTIFICATIONS_ENABLED!=='false';
     } catch { console.error('Calendar initialization unavailable'); }
+    this.members=null;this.memberAvailable=false;this.memberAfterUpdates=new Set();this.memberBirthdayRunning=false;
+    try{
+      this.members=createCalendarMembers(db,work=>storage.transactionSync(work));
+      this.memberAvailable=!!settings.bot&&env.OLYMPUS_MEMBER_ENABLED!=='false';
+    }catch{console.error('Calendar membership initialization unavailable');}
   }
   async ensureTelegramWebhook() {
     const {bot,website}=this.settings;
@@ -145,6 +204,11 @@ export class OlympusContacts extends DurableObject {
   }
   async fetch(request) {
     const pathname=new URL(request.url).pathname.slice('/olympus'.length);
+    let memberPlan=null;
+    if(pathname.startsWith('/api/calendar/member/')){
+      try{return await this.memberHttp(pathname,request)}
+      catch{return this.calendarJson({available:false,error:'temporary-error'},503)}
+    }
     if(pathname.startsWith('/api/calendar/')) {
       try{return await this.calendarHttp(pathname,request)}
       catch {return this.calendarJson({available:false,error:'temporary-error'},503)}
@@ -152,6 +216,7 @@ export class OlympusContacts extends DurableObject {
     if(pathname==='/api/telegram'&&request.method==='POST') {
       try {const calendarResponse=await this.calendarWebhook(request);if(calendarResponse)return calendarResponse;}
       catch {console.error('Calendar webhook processing temporarily failed');return this.calendarJson({ok:false},503)}
+      try{memberPlan=await this.memberAfterPlan(request)}catch{console.error('Calendar invitation planning unavailable')}
     }
     if (pathname==='/api/config' && request.method==='GET') {
       this.ctx.waitUntil(this.ensureTelegramWebhook());
@@ -172,11 +237,12 @@ export class OlympusContacts extends DurableObject {
     };
     try {
       await this.api.handle(pathname,req,res);
+      if(response?.ok&&memberPlan)await this.memberAfterRun(memberPlan).catch(()=>{});
       return response;
     } catch {
       console.error('Olympus API request failed');
       return Response.json({ok:false},{status:500});
-    }
+    } finally { if(memberPlan)this.memberAfterUpdates.delete(memberPlan.updateId); }
   }
 
   calendarJson(value,status=200) {
@@ -226,14 +292,16 @@ export class OlympusContacts extends DurableObject {
     const membership=update.my_chat_member;
     if(membership?.chat?.type==='private'&&Number.isSafeInteger(membership.chat.id)&&['kicked','left'].includes(membership.new_chat_member?.status)){
       this.calendar?.disable(String(membership.chat.id));
+      this.members?.erase(String(membership.chat.id));
     }
     const m=update.message, cb=update.callback_query, chat=m?.chat??cb?.message?.chat;
     if(chat?.type!=='private'||!Number.isSafeInteger(chat.id)||String((m?.from??cb?.from)?.id)!==String(chat.id))return null;
     const id=String(chat.id), [rawCommand,param]=String(m?.text??'').trim().split(/\s+/,2), callback=String(cb?.data??'');
     const cm=/^(\/[a-z_]+)(?:@([a-z0-9_]+))?$/i.exec(rawCommand);
     const command=cm&&(!cm[2]||cm[2].toLowerCase()===bot.username.toLowerCase())?cm[1].toLowerCase():'';
-    if(command==='/stop'){this.calendar?.disable(id);return null;}
-    if(command==='/delete'){this.calendar?.erase(id);return null;}
+    if(command==='/stop'){this.calendar?.disable(id);this.members?.erase(id);return null;}
+    if(command==='/delete'){this.calendar?.erase(id);this.members?.erase(id);return null;}
+    const memberResponse=await this.memberSpecial(update,id,command,param,callback);if(memberResponse)return memberResponse;
     const special=command==='/calendar_off'||(command==='/start'&&param?.startsWith('cal_'))||callback.startsWith('cal_confirm:');
     if(!special)return null;
     const ok=()=>this.calendarJson({ok:true});
@@ -273,8 +341,125 @@ export class OlympusContacts extends DurableObject {
     } finally {this.calendarDelivering=false}
   }
 
+
+  memberInviteText() {
+    return 'Добро пожаловать в «Союзы Олимпа»! ✨ Выбери календарь, который тебе подходит. Здесь можно узнавать архетип дня, смотреть на Луну, ставить цели и находить практики. Это бесплатно. Личные даты и подключение Telegram необязательны.';
+  }
+  memberInviteButtons(){return [
+    {text:'Женский календарь',callback_data:'member_view:woman'},
+    {text:'Мужской календарь',callback_data:'member_view:man'}
+  ]}
+  memberIsOwner(id){const owner=this.settings.bot?.ownerId;return typeof owner==='string'&&/^[1-9][0-9]{0,15}$/.test(owner)&&id===owner;}
+  async memberHttp(path,request){
+    const reply=(v,s)=>this.calendarJson(v,s), available=this.memberAvailable,origin=new URL(request.url).origin;
+    if(path==='/api/calendar/member/config'&&request.method==='GET')return reply({available,linkTtl:600,events:memberEvents,connectUrl:'https://t.me/soyuzyolimpa_bot?start=member'});
+    if(request.method!=='POST')return reply({error:'method'},405);
+    if(request.headers.get('origin')!==origin||origin!=='https://yuliastoyanova.com')return reply({error:'origin'},403);
+    if(!/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type')||''))return reply({error:'content-type'},415);
+    if(Number(request.headers.get('content-length')||0)>4096)return reply({error:'size'},413);
+    const raw=await request.text();if(raw.length>4096)return reply({error:'size'},413);
+    let body;try{body=JSON.parse(raw)}catch{return reply({error:'json'},400)}
+    if(!body||typeof body!=='object'||Array.isArray(body))return reply({error:'json'},400);
+    if(!this.members)return reply({available:false,error:'not-configured'},503);
+    const which=path.slice('/api/calendar/member/'.length);
+    const fields={redeem:['link','consent','zone'],profile:['token'],save:['token','name','zone','birthdayEnabled','birthdayMonth','birthdayDay'],event:['token','event','eventId'],disconnect:['token']};
+    if(!Object.hasOwn(fields,which))return reply({error:'not-found'},404);
+    if(Object.keys(body).some(k=>!fields[which].includes(k)))return reply({error:'unexpected-fields'},400);
+    if(which==='profile')return reply(this.members.profile(body.token));
+    if(which==='disconnect')return reply(this.members.disconnect(body.token));
+    if(!available)return reply({available:false,error:'not-configured'},503);
+    if(which==='redeem'){
+      if(body.consent!==true||!validZone(body.zone))return reply({error:'consent-or-zone'},400);
+      const item=this.members.redeem(body.link,body.consent,body.zone,this.settings.bot.secret);
+      return item?reply(item,201):reply({error:'expired-link'},403);
+    }
+    if(which==='save'){const item=this.members.save(body);return item===null?reply({error:'not-connected'},401):item===false?reply({error:'settings'},400):reply(item)}
+    if(which==='event'){const item=this.members.event(body.token,body.event,body.eventId);return item.ok?reply(item):reply(item,item.error==='rate'?429:item.error==='not-connected'?401:400)}
+    return reply({error:'not-found'},404);
+  }
+  async memberPanel(id,page=1){
+    if(!this.memberIsOwner(id))return;
+    if(!this.members){await this.calendarSend(id,'Статистика календаря пока недоступна.').catch(()=>{});return}
+    const s=this.members.summary(),p=this.members.adminPage(page),date=ms=>new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeZone:'Europe/Berlin'}).format(new Date(ms));
+    const summary=['СОЮЗЫ ОЛИМПА · Календарь','Подключились с согласием: '+s.joined,'Активны за 30 дней: '+s.active,'Прошли тест (бот или календарь): '+s.tested,'Прохождений теста в календаре: '+s.tests,'Открытий календаря: '+s.opened,'Завершенных практик: '+s.practices,'Отмеченных целей: '+s.goals,'Кликов по книгам: '+s.books,'Подписаны на ежедневные уведомления: '+(s.daily===null?'недоступно':s.daily),'Подписаны на поздравления: '+s.birthdays,'','Участники · '+p.current+'/'+p.pages];
+    for(const row of p.rows)summary.push((row.name||'Без имени')+' · ID '+row.chat_id+'\nПодключение '+date(row.joined_at)+' · активность '+date(row.last_active)+'\nТест: '+(row.bot_test||row.test_count?'да':'нет')+' · календарь '+row.opened_count+' · практики '+row.practice_count+' · цели '+row.goal_count+' · книги '+row.book_count+'\nУтренние уведомления: '+(row.daily===null?'недоступно':row.daily?'да':'нет'));
+    if(!p.rows.length)summary.push('Пока нет согласившихся участников.');
+    const buttons=[];if(p.current>1)buttons.push({text:'‹ Назад',callback_data:'member_users:'+String(p.current-1)});if(p.current<p.pages)buttons.push({text:'Дальше ›',callback_data:'member_users:'+String(p.current+1)});
+    await this.calendarSend(id,summary.join('\n\n'),buttons).catch(()=>{});
+  }
+  async memberSpecial(update,id,command,param,callback){
+    const cb=update.callback_query,ok=()=>this.calendarJson({ok:true});
+    const requested=command==='/calendar'||(command==='/start'&&param==='member')||command==='/calendar_users'||command==='/birthday_off'||command==='/calendar_disconnect'||callback.startsWith('member_view:')||callback.startsWith('member_users:');
+    if(!requested)return null;
+    if(this.contactStore.updated(update.update_id)||this.calendarUpdates.has(update.update_id))return ok();
+    this.calendarUpdates.add(update.update_id);
+    try {
+      if(command==='/calendar_users'||callback.startsWith('member_users:')){
+        this.contactStore.recordUpdate(update.update_id);
+        if(cb?.id)await this.calendarCall('answerCallbackQuery',{callback_query_id:cb.id}).catch(()=>{});
+        if(this.memberIsOwner(id)){
+          const wanted=command==='/calendar_users'?param:callback.slice('member_users:'.length);
+          await this.memberPanel(id,/^[1-9][0-9]{0,5}$/.test(wanted||'')?Number(wanted):1);
+        }
+        return ok();
+      }
+      let text,buttons=[];
+      if(command==='/birthday_off'){
+        if(this.members){this.members.birthdayOff(id);text='Поздравления с днем рождения отключены.';}
+        else text='Настройки сейчас недоступны. Повтори /birthday_off позднее.';
+      } else if(command==='/calendar_disconnect'){
+        if(this.members){this.members.erase(id);text='Связь с календарем, профиль, поздравления и статистика удалены. Ежедневные уведомления можно отключить отдельно: /calendar_off.';}
+        else text='Настройки сейчас недоступны. Повтори /calendar_disconnect позднее.';
+      } else if(callback.startsWith('member_view:')){
+        const view=callback.slice('member_view:'.length);
+        if(!['woman','man'].includes(view)){this.contactStore.recordUpdate(update.update_id);if(cb?.id)await this.calendarCall('answerCallbackQuery',{callback_query_id:cb.id}).catch(()=>{});return ok();}
+        const link=this.memberAvailable?this.members.issue(id,this.settings.bot.secret):null;
+        const url=LINK+'#today?'+(link?'olympus_link='+encodeURIComponent(link)+'&':'')+'view='+view;
+        text=(view==='woman'?'Женский календарь':'Мужской календарь')+' готов. Открой и пользуйся бесплатно. '+(link?'При желании подключи профиль с согласия прямо на сайте. Личная ссылка действует 10 минут, не пересылай ее; после этого можно запросить новую командой /calendar.':'Календарь работает без регистрации.');
+        buttons=[{text:'Открыть календарь',url}];
+      } else {text=this.memberInviteText();buttons=this.memberInviteButtons();}
+      this.contactStore.recordUpdate(update.update_id);
+      if(cb?.id)await this.calendarCall('answerCallbackQuery',{callback_query_id:cb.id}).catch(()=>{});
+      await this.calendarSend(id,text,buttons).catch(()=>{});
+      return ok();
+    } finally {this.calendarUpdates.delete(update.update_id)}
+  }
+  async memberAfterPlan(request){
+    const bot=this.settings.bot,header=request.headers.get('x-telegram-bot-api-secret-token');
+    if(!bot||typeof header!=='string')return null;
+    const actual=Buffer.from(header),expected=Buffer.from(bot.secret);if(actual.length!==expected.length||!timingSafeEqual(actual,expected))return null;
+    if(Number(request.headers.get('content-length')||0)>24576)return null;
+    let update;try{const raw=await request.clone().text();if(raw.length>24576)return null;update=JSON.parse(raw)}catch{return null}
+    if(!Number.isSafeInteger(update?.update_id)||this.contactStore.updated(update.update_id)||this.memberAfterUpdates.has(update.update_id))return null;
+    const m=update.message,chat=m?.chat;
+    if(chat?.type!=='private'||!Number.isSafeInteger(chat.id)||String(m?.from?.id)!==String(chat.id))return null;
+    const id=String(chat.id),[command,param]=String(m.text??'').trim().split(/\s+/,2);
+    const kind=command==='/start'&&!param?'invite':command==='/users'&&this.memberIsOwner(id)?'admin':null;
+    if(!kind)return null;
+    this.memberAfterUpdates.add(update.update_id);return {kind,id,updateId:update.update_id};
+  }
+  async memberAfterRun(plan){
+    if(!plan)return;
+    if(plan.kind==='invite')await this.calendarSend(plan.id,this.memberInviteText(),this.memberInviteButtons()).catch(()=>{});
+    else if(plan.kind==='admin')await this.memberPanel(plan.id,1).catch(()=>{});
+  }
+  async deliverBirthdays(){
+    if(!this.members||this.memberBirthdayRunning)return;this.memberBirthdayRunning=true;
+    try{
+      this.members.cleanup();
+      if(!this.memberAvailable)return;
+      for(const row of this.members.due()){
+        const item=this.members.claimBirthday(row);
+        if(!item||!this.members.currentBirthday(item))continue;
+        const text=(item.name?item.name+', с днем рождения!':'С днем рождения!')+' 🎉\n\nЖелаю, чтобы новый год твоей жизни был наполнен радостью, смелыми решениями и возможностью выбирать то, что действительно важно тебе.\n\nС теплом, «Союзы Олимпа».\nОтключить поздравления: /birthday_off';
+        try{await this.calendarSend(item.chat_id,text,[{text:'Открыть календарь',url:LINK}])}
+        catch(err){if(err.code===403){this.members.erase(item.chat_id);this.calendar?.disable(item.chat_id);}console.error('Birthday delivery failed; will not repeat an uncertain send');}
+      }
+    } finally{this.memberBirthdayRunning=false}
+  }
+
   async maintain() {
     await this.ensureTelegramWebhook();
-    await Promise.allSettled([this.api.maintain(),this.deliverCalendar()]);
+    await Promise.allSettled([this.api.maintain(),this.deliverCalendar(),this.deliverBirthdays()]);
   }
 }
