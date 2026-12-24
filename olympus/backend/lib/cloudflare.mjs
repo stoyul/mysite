@@ -630,11 +630,11 @@ export class OlympusContacts extends DurableObject {
 
   async dedicatedHealth(){
     if(!this.isCalendarBot)return null;
-    if(this.calendarHealthCache&&Date.now()-this.calendarHealthCache.at<5*60000)return {...this.calendarHealthCache.state,lastRegistrationCategory:this.calendarLastRegistration};
+    if(this.calendarHealthCache&&Date.now()-this.calendarHealthCache.at<5*60000)return {...this.calendarHealthCache.state,lastRegistrationCategory:this.calendarLastRegistration,notificationFormat:'miniapp-html-v1'};
     if(!this.calendarHealthPromise){
       this.calendarHealthPromise=probeCalendarBot(this.settings.bot,this.storage,this.calendarOwnerConfigured,this.calendarTokenConflict).then(state=>{this.calendarHealthCache={at:Date.now(),state};return state}).finally(()=>{this.calendarHealthPromise=null});
     }
-    const state=await this.calendarHealthPromise;return {...state,lastRegistrationCategory:this.calendarLastRegistration};
+    const state=await this.calendarHealthPromise;return {...state,lastRegistrationCategory:this.calendarLastRegistration,notificationFormat:'miniapp-html-v1'};
   }
   async dedicatedReady(){const health=await this.dedicatedHealth();return health?.status==='ready';}
   async dedicatedAuthObserved(){
